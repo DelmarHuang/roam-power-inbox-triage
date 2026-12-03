@@ -1,0 +1,139 @@
+# Changelog
+
+## v0.30 (Dec 2, 2026), current
+- Time format setting: 12-hour ("9–11:30am"), 24-hour ("9:00–11:30"), or Automatic, which follows your computer's clock. Blocks are still written in 24-hour time in your graph.
+- README and guide images use full GitHub addresses, so they also show inside Roam Depot.
+
+## v0.29 (Dec 2, 2026)
+- Every task's hover buttons end with ⋮, which opens its details (edit, plan, due, project, delete). The details panel has an Edit button for the task's text.
+
+## v0.28 (Dec 2, 2026)
+- Right-click now opens the task popup in Roam itself (Roam's own menu was taking the click first).
+- Master list keyboard: arrows work straight away, no mouse needed. T adds a task, P a project, M a milestone and C a category, in whatever you're looking at. The add buttons show their key.
+- Keyboard focus stays in the planner after clicking around, so Esc and the arrows keep working.
+
+## v0.27 (Dec 2, 2026)
+- Edit any task in place: click its text, type, Enter to save (Esc cancels). In the Master list columns, click the selected task's text. Due dates and tags stay editable as plain text.
+- Right-click any task, anywhere, for its details: the same panel as in the Master list (plan, due, project, delete…). Esc or a click outside closes it.
+
+## v0.26 (Dec 2, 2026)
+- The Today / This week / This month button is dark only while you're on the current period (in Weeks, while the current week is in view); otherwise it's a light button that takes you back.
+- Days: all seven days fit again. Long words and due-date labels had been forcing the columns wider than the window (a side effect of v0.24's hyphenation change).
+
+## v0.25 (Dec 2, 2026)
+- Days view gets the ◆ Due dates toggle too: what's due shows under each day's header.
+
+## v0.24 (Dec 2, 2026)
+- Task due dates on the calendars stand out more (a red edge), alongside project and milestone deadlines.
+- Long words in narrow columns (Days view) no longer split mid-word without a hyphen.
+- Guide screenshots for Days and the Triage workflow.
+
+## v0.23 (Dec 2, 2026)
+- Delete tasks from the Master list detail ("Delete…"). It asks first, then removes the block (with its notes and subtasks) and its month, week and day plans. Tracked time stays on its days as a record. Undo brings it all back.
+
+## v0.22 (Dec 2, 2026)
+- Demo week for the screenshots has a different schedule each day.
+
+## v0.21 (Dec 2, 2026)
+- Time Tracker mirror keeps completed projects, so their time stats keep working.
+- "Mirror projects to Time Tracker" and "Link in Roam's left sidebar" now show as on in Settings by default (they were already on, the switches just didn't say so).
+- README screenshots (from demo data).
+
+## v0.20 (Dec 2, 2026)
+- Time Tracker categories: your categories, projects and milestones are mirrored as plain text, in the same hierarchy, under the Categories block on [[roam/depot/time tracker]], after anything you put there yourself (which is never touched). Kept up to date whether you edit in the planner or on the Projects page directly; completed projects drop off (changed in v0.21). Setting: "Mirror projects to Time Tracker".
+- README rewritten as a short introduction; the full reference moved to GUIDE.md.
+
+## v0.19 (Dec 2, 2026)
+- When a broader plan no longer fits and gets dropped, a toast says so: "This task was planned for December, but since you chose week 2 (Jan 3–9), the month plan has been dropped." (Undo brings it back.) Longer toasts stay up longer.
+
+## v0.18 (Dec 2, 2026)
+- Plans stack. A task can be planned for a month, a week in it and a day in that week at once; the Planned value shows them all ("December · Week 51 · Thu, Dec 17").
+- One click in the plan calendar plans it and closes. Picking something more specific than what's there adds to it, no questions. Picking the same level moves it (one month, one week, one day at a time).
+- Picking something more general than an existing plan asks: "This is already planned for … Do you want to remove that and just plan it for …?" with Just …, Keep both, or Cancel.
+- A general plan that no longer contains the new one is dropped (planning a January week drops a December month plan).
+
+## v0.17 (Dec 2, 2026)
+- Planning from the Master list detail is one interaction: click the Planned value, then click a day, a week number or the month. It closes and replaces the task's other upcoming plans (days with tracked time stay as a record). A planned day also lights up its week and month. "Unplan" clears it.
+- The view tabs (Master list … Today) sit in exactly the same spot on every screen: the header is now two fixed rows, title and timer on top, tabs first on the second row.
+- Much faster: data is read once and reused while you move around, and re-read only after a change, an undo, Refresh, or an edit in Roam itself.
+- Today and Days get a "Left behind" sidebar tab: tasks planned for an earlier day and not done (and not planned again), newest first, with "All → today".
+
+## v0.16 (Dec 2, 2026)
+- Projects and milestones take a due date from their ⋯ / right-click menu (written as `due [[date]]` on the Projects page).
+- "◆ Due dates" toggle on Weeks, Months and Schedule marks due dates of tasks, projects and milestones on the calendar: a row of chips per week, underlined days in the week strips and month mini-calendars plus a list of project and milestone deadlines per month, and chips in Schedule's No-time row.
+- Hover buttons on task cards float over the text instead of pushing it around.
+- Today's task cards are leaner: Tomorrow, remove, open and Context (no Due or Pick-a-day).
+- Task detail in the Master list: "Set" next to Planned opens a mini calendar. Click a day to plan the day, a week number for the week, the month name for the month. What's already planned is highlighted.
+- Shift-click the ▶ timer button to start it in the past: minutes ago ("20", "1h15m") or a clock time ("9:40"). A timer already running stops at that time.
+- Master-list rows show short due dates ("Dec 17") so names don't get squeezed.
+
+## v0.15 (Dec 2, 2026)
+- Change a master-list entry between category, project and milestone without leaving Block & Conquer: the ⋯ button on its row, or right-click it (also works in the sidebar's Projects tab). The tag and checkbox on the Projects page update to match; undoable.
+- Checking off a project or milestone asks first.
+- The running timer floats in the bottom-right corner of Roam while the planner is closed. Click it to open Today, or Stop it right there.
+
+## v0.14 (Dec 2, 2026)
+- Time-block colors: pick one of eight in a block's Edit dialog. The color goes with the name, so every "Deep work" block (Schedule, Days, Today, templates) shares it. Dark mode uses darker versions automatically.
+- Timer button stays fixed on the far right of a task card, hovered or not.
+- Optional "Block & Conquer" link in Roam's left sidebar, under All Pages (Settings → "Link in Roam's left sidebar", on by default).
+
+## v0.13 (Dec 2, 2026)
+- Today: "+ Add time block" (with or without times), and an Edit button on each block to rename, retime or delete it. All undoable.
+- Days with no time blocks and no default template now start with one section, "Anytime" (Settings → "Default day sections" to change).
+
+## v0.12 (Dec 2, 2026)
+- Projects and milestones: checkboxes on the Projects page are projects and milestones, not tasks. Check one off to mark it done and hide it; add `due [[date]]` for a due date.
+- Type tags (`#project`, `#milestone`) are the source of truth. New entries are tagged automatically by level (2 = project, 3+ = milestone); edit the tag to override. Top-level entries are categories.
+- Milestones get a diamond icon, due chips, and a "+ Milestone" button under projects. Projects and milestones can be planned into months and weeks.
+- An explanation block at the top of the Projects page.
+- Process mode (still experimental): Today / This week / This month in one row; "Not a task" renamed "No longer needed"; skip with → or Tab, and keys now work even when Roam would grab them.
+
+## v0.11 (Dec 2, 2026), experimental
+- Process mode for Triage and Inbox (Master list → "Process Triage & Inbox →"): tasks grouped by the page they were written on, with one-click decisions for a whole page (Someday / not tasks / all done), then one task at a time with its context and single-key decisions (D done, N not a task, S Someday, P project, T/W/M today/week/month, U due date, → skip). Every decision undoes with ⌘Z.
+- Trial feature: to drop it, restore `versions/v0.10/`.
+
+## v0.10 (Dec 2, 2026)
+- **Undo**: ↶ button and ⌘Z reverse the last change as one step (checkbox, move, reschedule, removal with time logs, template, Better Tasks edits). Up to 50 steps.
+- Inline due dates read and write in plain English: `due [[December 20th, 2026]]` (also `due: [[…]]` and the older `📅 [[…]]`). Only date links count, so "due [[Steve]]" stays as written.
+
+## v0.9 (Dec 2, 2026)
+- "Better Tasks user?" setting (Automatic / Yes / No). With Better Tasks installed, changes go through its own `bt_modify` tool and use your configured attribute names.
+- Better Tasks users: planning a task for a day sets its start date to that day, so Better Tasks' Today view agrees with Block & Conquer.
+- Without Better Tasks: due, Someday and project are written on the task line (`📅 [[date]]`, `#someday`, `#[[Project]]`).
+
+## v0.8 (Dec 2, 2026)
+- Renamed to **Block & Conquer**; default namespace `Block & Conquer/`.
+- Changing the namespace setting now offers to rename existing pages.
+- A task is planned for one day at a time: planning it again moves it (entries with logged time stay as a record). Option-drag adds an extra day.
+- Fixed: the ▶ timer button was covered by the hover menu.
+
+## v0.7 (Dec 2, 2026)
+- Context view: see a task where it was written (page, parent, surrounding blocks, its notes and subtasks), and open it, alone or with its surroundings, in Roam's right sidebar.
+- The planner now stays open beside the right sidebar instead of closing.
+- Badges show a task's notes and subtasks (☑ done/total).
+- Removed the one-time migration from old `plan/…` pages.
+
+## v0.6 (Dec 2, 2026)
+- All pages under one `Planner/` namespace: `Planner/Projects`, `Planner/Schedule templates`, and one page per year (`Planner/2026`).
+- Month and week plans are blocks on the year page instead of separate pages, so breadcrumbs read "Planner/2026 › Week 49 · Nov 29 – Dec 5".
+- Day plans use a plain `**Day plan**` block (no `#[[plan/day]]` tag).
+- One-click cleanup banner moves old `plan/…` pages into the new layout and deletes them.
+
+## v0.5 (Dec 2, 2026)
+- Planning down a level keeps the item on the level above: a task or project can be on a month, a week and a day at once.
+- Weeks view month rows show only items not yet in a week.
+- Sidebars grey out what's already planned at the current stage. Day-scheduled tasks are grey everywhere, the master list included.
+- Month cards grow to fit their contents, so the add field is always reachable.
+- Fixed: the ✕, refresh, Stop and "Create the page" buttons did nothing.
+- Header tabs now run left to right in planning order: Master list, Months, Weeks, Schedule, Days, Today.
+
+## v0.4 (Dec 2, 2026)
+- New **Months** view (12 months from last month) and **Schedule** view (time-grid editor with click-and-drag blocks and week templates).
+- Projects can be planned into months and weeks. Planned projects bring their open tasks along in the sidebar.
+- Sidebar tabs in every planning view: Planned / Projects (collapsible tree) / Due.
+- Due date, Someday and project are stored as Better Tasks attributes. Inline `📅` and `#someday` are still read.
+- New top-bar icon in Roam's line style. Softer alternate-month shading in Weeks.
+- The week scheduler page is replaced by templates (`plan/schedule templates`).
+
+## v0.3 (Dec 2, 2026)
+- Master list as Finder-style columns. Styling from the Week Planner mockup. See `versions/v0.3/`.

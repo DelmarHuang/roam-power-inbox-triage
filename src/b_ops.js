@@ -1,0 +1,921 @@
+/* --------------------------------------------------------- categories/projects
+ * A task belongs to the deepest node it names directly (BT_attrProject, a #tag or [[link]] in the task).
+ * Failing that, the deepest node whose page it lives on or sits under. Otherwise: Inbox.
+ */
+
+/* Entries on the projects page: "[[PhD]] 🎓" (category), "{{[[TODO]]}} [[Writing]] #project",
+ * "{{[[TODO]]}} [[Chapter 2 draft]] #milestone due [[January 15th, 2027]]".
+ * The type tag is the source of truth; the outline level only suggests it (1 category, 2 project, 3+ milestone)
+ * and is used to tag new entries automatically. */
+const TYPE_TAG_RE = /\s*#(?:\[\[)?(category|project|milestone)(?:\]\])?(?![\w\-/])/i;
+const typeByDepth = (d) => (d === 0 ? "category" : d === 1 ? "project" : "milestone");
+const entryCore = (s) => s.replace(TODO_RE, "").replace(DONE_RE, "").replace(new RegExp(TYPE_TAG_RE.source, "gi"), "").replace(DUE_STRIP_RE, "");
+const nodeTitleOf = (s) => {
+  const c = entryCore(s);
+  const m = c.match(/#?\[\[([^\]]+)\]\]/) || c.match(/(?:^|\s)#([\w\-/]+)/);
+  return (m ? m[1] : plain(c)).trim();
+};
+
+function getTree() {
+  const title = projectsTitle();
+  const pageUid = pageUidByTitle(title);
+  if (!pageUid) return null;
+  const rows = q(
+    `[:find ?puid ?uid ?s ?o :in $ ?t :where [?p :node/title ?t] [?b :block/page ?p] [?b :block/uid ?uid]
+      [?b :block/string ?s] [?b :block/order ?o] [?par :block/children ?b] [?par :block/uid ?puid]]`,
+    title
+  );
+  const nodes = {};
+  const attrDue = {};
+  for (const [puid, uid, s, o] of rows) {
+    if (!s.trim()) continue;
+    if (isAttrLine(s)) {
+      // A due-date attribute under a project or milestone (Better Tasks style).
+      const name = s.slice(0, s.indexOf("::")).trim();
+      if (attrNamesFor("due").includes(name)) attrDue[puid] = titleToDate(linkOf(s.slice(s.indexOf("::") + 2)));
+      continue;
+    }
+    const tag = s.match(TYPE_TAG_RE);
+    const dm = [...s.matchAll(new RegExp(DUE_RE.source, "gi"))].find((m) => titleToDate(m[1]));
+    nodes[uid] = {
+      uid, parentUid: puid, raw: s, label: "", title: nodeTitleOf(s), order: o, children: [], tasks: [], depth: 0,
+      tag: tag ? tag[1].toLowerCase() : null,
+      done: DONE_RE.test(s),
+      checkable: TODO_RE.test(s) || DONE_RE.test(s),
+      due: dm ? titleToDate(dm[1]) : null,
+    };
+  }
+  for (const [u, d] of Object.entries(attrDue)) if (nodes[u] && d && !nodes[u].due) nodes[u].due = d;
+  const roots = [];
+  for (const n of Object.values(nodes)) {
+    const p = nodes[n.parentUid];
+    if (p) p.children.push(n);
+    else if (n.parentUid === pageUid) roots.push(n);
+  }
+  const sortRec = (list, depth, parent) => {
+    list.sort((a, b) => a.order - b.order);
+    for (const n of list) {
+      n.depth = depth;
+      n.parent = parent;
+      sortRec(n.children, depth + 1, n);
+    }
+  };
+  // The explanation block at the top (a quote, "> …") and everything under it isn't part of the outline.
+  const drop = (n) => {
+    delete nodes[n.uid];
+    n.children.forEach(drop);
+  };
+  for (const r of roots.filter((n) => n.raw.trim().startsWith(">"))) {
+    drop(r);
+    roots.splice(roots.indexOf(r), 1);
+  }
+  sortRec(roots, 0, null);
+  hierTitles = Object.values(nodes).map((n) => n.title);
+  for (const n of Object.values(nodes)) {
+    n.label = entryCore(n.raw).replace(/#?\[\[([^\]]+)\]\]/g, "$1").replace(/\*\*|__/g, "").trim();
+    n.type = n.tag || typeByDepth(n.depth);
+  }
+  const byTitle = {};
+  for (const n of Object.values(nodes)) (byTitle[n.title.toLowerCase()] = byTitle[n.title.toLowerCase()] || []).push(n);
+  return { pageUid, roots, nodes, byTitle };
+}
+
+const HEADER_TITLE = "> **How this page works** (Block & Conquer)";
+const HEADER_LINES = [
+  "Top-level blocks are **categories**, such as `[[PhD]]` or `[[Home stuff]]`.",
+  "Blocks nested under a category are **projects** (`#project`). Blocks nested under a project are **milestones** (`#milestone`).",
+  "New entries are tagged automatically by their level. The tag is what counts, so change it to override (e.g. make a top-level entry `#project`).",
+  "Projects and milestones have a checkbox. Check one off to mark it done and hide it from the planner. Add `due [[January 15th, 2027]]` for a due date.",
+  "A task belongs to a project when it tags or links the project's page (`#[[Writing]]`), or is written on or under that page.",
+];
+/* Put the explanation block at the top of the projects page if it isn't there. */
+async function ensureProjectsHeader() {
+  const pageUid = pageUidByTitle(projectsTitle());
+  if (!pageUid) return;
+  if (childrenOf(pageUid).some((c) => c.string.trim().startsWith(">"))) return;
+  const h = gen();
+  await api().data.block.create({ location: { "parent-uid": pageUid, order: 0 }, block: { uid: h, string: HEADER_TITLE, open: false } });
+  for (let i = 0; i < HEADER_LINES.length; i++) await api().data.block.create({ location: { "parent-uid": h, order: i }, block: { string: HEADER_LINES[i] } });
+}
+
+/* Tag untagged projects and milestones (levels 2 and 3+) and give them a checkbox. Categories stay as written. */
+async function ensureTypeTags() {
+  await ensureProjectsHeader();
+  const tree = getTree();
+  if (!tree) return;
+  for (const n of Object.values(tree.nodes)) {
+    if (n.tag || n.depth === 0) continue;
+    let s = n.raw;
+    if (!n.checkable) s = `{{[[TODO]]}} ${s}`;
+    await api().data.block.update({ block: { uid: n.uid, string: `${s} #${typeByDepth(n.depth)}` } });
+  }
+}
+
+function getTaskContexts() {
+  const direct = {};
+  const around = {};
+  const put = (map, u, t) => (map[u] = map[u] || new Set()).add(String(t).toLowerCase());
+  q(`[:find ?uid ?t :where [?todo :node/title "TODO"] [?b :block/refs ?todo] [?b :block/uid ?uid]
+      [?b :block/refs ?r] [?r :node/title ?t]]`).forEach(([u, t]) => put(direct, u, t));
+  q(`[:find ?uid ?t :where [?todo :node/title "TODO"] [?b :block/refs ?todo] [?b :block/uid ?uid]
+      [?b :block/parents ?a] [?a :block/refs ?r] [?r :node/title ?t]]`).forEach(([u, t]) => put(around, u, t));
+  return { direct, around };
+}
+
+function organize(snap) {
+  if (snap.org) return snap.org;
+  const tree = getTree();
+  const org = { tree, inbox: [], someday: [], triage: [], nodeOf: {} };
+  const ctx = tree ? getTaskContexts() : { direct: {}, around: {} };
+  const deepest = (titles) => {
+    let best = null;
+    for (const t of titles || []) for (const n of tree.byTitle[t] || []) if (!best || n.depth > best.depth) best = n;
+    return best;
+  };
+  const staleCut = Date.now() - staleDays() * DAY_MS;
+  for (const task of snap.tasks) {
+    task.text = plain(task.raw);
+    if (task.someday) {
+      org.someday.push(task);
+      continue;
+    }
+    let node = null;
+    if (tree) {
+      if (task.project) node = deepest([task.project.toLowerCase()]);
+      if (!node) node = deepest(ctx.direct[task.uid]);
+      if (!node) {
+        const around = new Set(ctx.around[task.uid] || []);
+        around.add(task.page.toLowerCase());
+        node = deepest(around);
+      }
+    }
+    if (node) {
+      node.tasks.push(task);
+      org.nodeOf[task.uid] = node;
+    } else if (task.created && task.created < staleCut && !task.due && !(snap.planned[task.uid] || []).length) org.triage.push(task);
+    else org.inbox.push(task);
+  }
+  const byDueNew = (a, b) => (a.due && b.due ? a.due - b.due : a.due ? -1 : b.due ? 1 : b.created - a.created);
+  const count = (n) => {
+    n.tasks.sort(byDueNew);
+    n.count = n.tasks.length + n.children.reduce((k, c) => k + count(c), 0);
+    return n.count;
+  };
+  if (tree) tree.roots.forEach(count);
+  [org.inbox, org.someday, org.triage].forEach((l) => l.sort(byDueNew));
+  snap.org = org;
+  return org;
+}
+/* All open tasks of a node and its descendants. */
+function nodeTasks(n) {
+  return [...n.tasks, ...n.children.flatMap(nodeTasks)];
+}
+function nodeByTitle(org, title) {
+  return org.tree && title ? (org.tree.byTitle[String(title).toLowerCase()] || [])[0] || null : null;
+}
+
+async function seedProjects() {
+  const uid = await ensurePage(projectsTitle());
+  const P = (t) => `{{[[TODO]]}} [[${t}]] #project`;
+  const tree = [
+    ["[[PhD]] 🎓", [P("Dates to track"), P("Data processing"), P("Writing")]],
+    ["[[Life]]", []],
+    ["[[Job Search]] 🕵️", []],
+    ["[[Home stuff]]", []],
+    ["[[Personal Development]] 🌴", []],
+    ["[[Consulting]]", []],
+  ];
+  for (let i = 0; i < tree.length; i++) {
+    const c = gen();
+    await createBlock(uid, tree[i][0], i, c);
+    for (let j = 0; j < tree[i][1].length; j++) await createBlock(c, tree[i][1][j], j);
+  }
+}
+
+/* ------------------------------------------------------------- attributes */
+/* Due date, Someday, project and start are written one of three ways:
+ *  - Better Tasks installed: through its bt_modify tool (dates as ISO; it formats them its own way).
+ *  - "Better Tasks user?" = Yes but it isn't installed: as child blocks in its format (BT_attrDue:: [[date]]).
+ *  - Otherwise: inline on the task: due [[date]], #someday, #[[Project]] (start isn't written).
+ * Both formats are always read, so switching never hides anything. */
+
+async function setChildAttr(taskUid, which, value) {
+  const rows = attrNamesFor(which).flatMap((n) => attrRows(n)).filter((r) => r[0] === taskUid);
+  if (value == null) {
+    for (const r of rows) await deleteBlock(r[1]);
+    return;
+  }
+  const str = `${attrWriteName(which)}:: ${value}`;
+  if (rows.length) {
+    if (rows[0][2] !== str) await updateBlock(rows[0][1], str);
+    for (const r of rows.slice(1)) await deleteBlock(r[1]);
+  } else await createBlock(taskUid, str, 0);
+}
+const PROJECT_TAG_RE = (t) => new RegExp(`\\s*#\\[\\[${reEsc(t)}\\]\\]` + (/^[\w\-/]+$/.test(t) ? `|\\s*#${reEsc(t)}(?![\\w\\-/])` : ""), "g");
+/* Remove inline due/someday/project marks from the task line. */
+async function stripInline(uid, which) {
+  const s = getString(uid);
+  if (s == null) return;
+  let n = s;
+  if (which === "due") n = n.replace(DUE_STRIP_RE, "");
+  if (which === "gtd") n = n.replace(SOMEDAY_RE, "");
+  if (which === "project") for (const t of hierTitles) n = n.replace(PROJECT_TAG_RE(t), "");
+  if (n !== s) await updateBlock(uid, n);
+}
+/* patch: { due?: Date|null, start?: Date|null, someday?: bool, project?: title|null } */
+async function writeTaskAttrs(uid, patch) {
+  if (useBT()) {
+    const attrs = {};
+    if ("due" in patch) attrs.due = patch.due ? ymd(patch.due) : null;
+    if ("start" in patch) attrs.start = patch.start ? ymd(patch.start) : null;
+    if ("someday" in patch) attrs.gtd = patch.someday ? "someday" : null;
+    if ("project" in patch) attrs.project = patch.project || null;
+    for (const w of ["due", "gtd", "project"]) if (w in attrs || (w === "gtd" && "someday" in patch)) await stripInline(uid, w);
+    const tool = btTool("bt_modify");
+    if (tool) {
+      try {
+        // Better Tasks writes its own blocks, so record the previous values for undo.
+        const prev = {};
+        const isoOf = (w) => {
+          const v = attrMap(w)[uid];
+          const d = v ? titleToDate(linkOf(v.value)) : null;
+          return d ? ymd(d) : null;
+        };
+        if ("due" in attrs) prev.due = isoOf("due");
+        if ("start" in attrs) prev.start = isoOf("start");
+        if ("gtd" in attrs) prev.gtd = attrMap("gtd")[uid]?.value || null;
+        if ("project" in attrs) prev.project = attrMap("project")[uid] ? linkOf(attrMap("project")[uid].value) : null;
+        const r = await tool.execute({ uid, attributes: attrs });
+        if (!r?.error) {
+          record("Better Tasks", () => tool.execute({ uid, attributes: prev }));
+          return;
+        }
+        console.warn("[block-and-conquer] bt_modify:", r.error);
+      } catch (e) {
+        console.warn("[block-and-conquer] bt_modify failed", e);
+      }
+    }
+    if ("due" in attrs) await setChildAttr(uid, "due", patch.due ? `[[${dayTitle(patch.due)}]]` : null);
+    if ("start" in attrs) await setChildAttr(uid, "start", patch.start ? `[[${dayTitle(patch.start)}]]` : null);
+    if ("gtd" in attrs) await setChildAttr(uid, "gtd", patch.someday ? "Someday" : null);
+    if ("project" in attrs) await setChildAttr(uid, "project", patch.project ? `[[${patch.project}]]` : null);
+    return;
+  }
+  // Inline mode: clear any Better Tasks-style lines for these fields, then mark the task line.
+  if ("due" in patch) await setChildAttr(uid, "due", null);
+  if ("someday" in patch) await setChildAttr(uid, "gtd", null);
+  if ("project" in patch) await setChildAttr(uid, "project", null);
+  for (const w of ["due", "gtd", "project"]) if (w in patch || (w === "gtd" && "someday" in patch)) await stripInline(uid, w);
+  let s = getString(uid);
+  if (s == null) return;
+  if (patch.due) s = `${s} due [[${dayTitle(patch.due)}]]`;
+  if (patch.someday) s = `${s} #someday`;
+  if (patch.project) s = `${s} #[[${patch.project}]]`;
+  if (s !== getString(uid)) await updateBlock(uid, s);
+}
+const setDue = (uid, date) => writeTaskAttrs(uid, { due: date || null });
+const setSomeday = (uid, on) => writeTaskAttrs(uid, { someday: !!on });
+const setProject = (uid, node) => writeTaskAttrs(uid, { project: node ? node.title : null });
+
+/* With Better Tasks, a task's start date follows its day plan: the earliest upcoming day it's planned for.
+ * Its Today widget then agrees with Block & Conquer. Start is never cleared, so a task you unplan stays available. */
+async function syncStart(taskUid) {
+  if (!useBT() || !taskUid) return;
+  const t = today();
+  const days = [];
+  for (const p of Object.values(getDayPlans())) if (p.date >= t && p.sections.some((s) => s.entries.some((e) => e.taskUid === taskUid))) days.push(p.date);
+  if (!days.length) return;
+  const first = days.sort((x, y) => x - y)[0];
+  const cur = attrMap("start")[taskUid];
+  if (cur && sameDay(titleToDate(linkOf(cur.value)), first)) return;
+  await writeTaskAttrs(taskUid, { start: first });
+}
+
+async function setDone(uid, done) {
+  const s = getString(uid);
+  if (s == null) return;
+  const n = done ? s.replace(TODO_RE, "{{[[DONE]]}} ") : s.replace(DONE_RE, "{{[[TODO]]}} ");
+  if (n !== s) await updateBlock(uid, n);
+}
+
+/* --------------------------------------------------------------- planning */
+
+async function ensureDayPlan(date, opts = {}) {
+  const key = ymd(date);
+  let plans = getDayPlans();
+  if (plans[key]) return plans[key];
+  const pageUid = await ensurePage(dayTitle(date), dayUid(date));
+  const planUid = gen();
+  await createBlock(pageUid, dayPlanLabel(), 0, planUid);
+  if (!opts.empty) {
+    const labels = sectionsFor(date);
+    for (let i = 0; i < labels.length; i++) await createBlock(planUid, labels[i], i);
+  }
+  plans = getDayPlans();
+  return plans[key];
+}
+async function ensureSection(date, label) {
+  const plan = await ensureDayPlan(date);
+  const sec = label ? plan.sections.find((s) => s.label === label) : plan.sections[0];
+  if (sec) return sec.uid;
+  const uid = gen();
+  await createBlock(plan.planUid, label || "Tasks", "last", uid);
+  return uid;
+}
+function sectionForNow(plan) {
+  const now = new Date();
+  const mins = now.getHours() * 60 + now.getMinutes();
+  return plan.sections.find((s) => s.start != null && mins >= s.start && mins < s.end) || null;
+}
+const has = (list, key, val) => list.some((e) => e[key] === val);
+
+/* Place a task or project.
+ * target: {kind:"section", date, label} | {kind:"pool", title}
+ * from:   the dragged item: {taskUid|project, entryUid, kind:"day"|"pool"|"", poolTitle, hasSessions}
+ * A task or project can sit on a month, a week and a day at the same time. */
+async function place(item, target, from) {
+  await placeInner(item, target, from);
+  if (target.kind === "section" && item.taskUid) await syncStart(item.taskUid);
+}
+async function placeInner(item, target, from) {
+  if (target.kind === "section") {
+    if (!item.taskUid) return; // projects plan into months and weeks only
+    const secUid = await ensureSection(target.date, target.label);
+    const sec = getDayPlans()[ymd(target.date)].sections.find((s) => s.uid === secUid);
+    if (from && from.entryUid && from.kind === "day" && !from.hasSessions) return moveBlock(from.entryUid, secUid);
+    if (sec && has(sec.entries, "taskUid", item.taskUid)) return;
+    if (!item.addDay) {
+      // One day at a time: reschedule the task's upcoming entry instead of adding a second day.
+      // Entries with logged time stay where they are, as a record. Option-drag adds a day instead.
+      const t = today();
+      const upcoming = Object.values(getDayPlans())
+        .filter((p) => p.date >= t)
+        .sort((x, y) => x.date - y.date)
+        .flatMap((p) => p.sections.flatMap((s) => s.entries))
+        .filter((e) => e.taskUid === item.taskUid && !e.sessions.length);
+      if (upcoming.length) return moveBlock(upcoming[0].uid, secUid);
+    }
+    await createBlock(secUid, `((${item.taskUid}))`);
+  } else if (target.kind === "pool") {
+    const pageUid = await ensurePool(target.title);
+    const entries = getPool(target.title);
+    const dup = item.taskUid ? has(entries, "taskUid", item.taskUid) : has(entries, "project", item.project);
+    if (!dup) await createBlock(pageUid, item.taskUid ? `((${item.taskUid}))` : `[[${item.project}]]`);
+    if (from && from.entryUid && from.kind === "day" && !from.hasSessions) return deleteBlock(from.entryUid);
+  }
+  // Planning down a level (month -> week -> day) keeps the item where it was.
+  // Dragging sideways (one week to another, one month to another) moves it.
+  if (from && from.entryUid && from.kind === "pool" && target.kind === "pool" && from.poolTitle !== target.title && isMonthPool(from.poolTitle) === isMonthPool(target.title))
+    await deleteBlock(from.entryUid);
+}
+async function planForDay(taskUid, date) {
+  const plan = await ensureDayPlan(date);
+  const sec = (sameDay(date, today()) && sectionForNow(plan)) || plan.sections[0];
+  await place({ taskUid }, { kind: "section", date, label: sec ? sec.label : null });
+}
+/* Keys used to tell whether something is already planned: a task uid, or "p:" + project title. */
+const itemKey = (e) => (e.taskUid ? e.taskUid : `p:${String(e.project).toLowerCase()}`);
+function poolKeys(snap, titles) {
+  const s = new Set();
+  for (const t of titles) for (const e of pool(snap, t)) s.add(itemKey(e));
+  return s;
+}
+function weekTitlesOfMonth(first) {
+  const last = new Date(first.getFullYear(), first.getMonth() + 1, 0);
+  const out = [];
+  for (let ws = weekStartOf(first); ws <= last; ws = addDays(ws, 7)) out.push(weekTitle(ws));
+  return out;
+}
+/* Scheduled into a day from today on. */
+function dayScheduled(snap, uid) {
+  const t = today();
+  return (snap.planned[uid] || []).some((d) => d >= t);
+}
+
+/* ------------------------------------------------------- namespace rename */
+
+/* If the namespace setting changed, offer to rename existing pages. Earlier versions used "Planner". */
+function pendingRename() {
+  const from = setting("appliedPrefix", "Planner");
+  const to = prefix();
+  if (from === to) return null;
+  let pages = [];
+  try {
+    pages = q(`[:find ?t ?u :in $ ?pre :where [?p :node/title ?t] [?p :block/uid ?u] [(clojure.string/starts-with? ?t ?pre)]]`, `${from}/`);
+  } catch (e) {}
+  if (!pages.length) {
+    extAPI.settings.set("appliedPrefix", to);
+    return null;
+  }
+  return { from, to, pages };
+}
+async function applyRename(r) {
+  for (const [title, uid] of r.pages) {
+    await api().data.page.update({ page: { uid, title: r.to + title.slice(r.from.length) } });
+    record("rename", () => api().data.page.update({ page: { uid, title } }));
+  }
+  extAPI.settings.set("appliedPrefix", r.to);
+}
+
+/* ---------------------------------------------------------- task context */
+
+/* Ancestors of a block, nearest first: [{uid, string, title}] ending with the page. */
+function ancestors(uid) {
+  const out = [];
+  let cur = uid;
+  for (let i = 0; i < 40; i++) {
+    const r = q(
+      `[:find ?pu ?ps ?pt :in $ ?u :where [?b :block/uid ?u] [?p :block/children ?b] [?p :block/uid ?pu]
+        [(get-else $ ?p :block/string "") ?ps] [(get-else $ ?p :node/title "") ?pt]]`,
+      cur
+    );
+    if (!r.length) break;
+    const [pu, ps, pt] = r[0];
+    out.push({ uid: pu, string: ps, title: pt });
+    if (pt) break;
+    cur = pu;
+  }
+  return out;
+}
+/* Child blocks that are notes or subtasks, leaving out attribute lines (BT_attr…::) and timer logs. */
+const isAttrLine = (s) => /^[^\s:`]+::/.test(s);
+const isTimerLog = (s) => /^`\d{1,2}:\d{2}`/.test(s);
+function taskKids() {
+  const out = {};
+  const rows = q(`[:find ?tuid ?cuid ?cs :where [?todo :node/title "TODO"] [?b :block/refs ?todo] [?b :block/uid ?tuid]
+      [?b :block/children ?c] [?c :block/uid ?cuid] [?c :block/string ?cs]]`);
+  for (const [t, , s] of rows) {
+    if (isAttrLine(s) || isTimerLog(s)) continue;
+    const k = (out[t] = out[t] || { notes: 0, subs: 0, done: 0 });
+    if (TODO_RE.test(s)) k.subs++;
+    else if (DONE_RE.test(s)) {
+      k.subs++;
+      k.done++;
+    } else k.notes++;
+  }
+  return out;
+}
+/* Open in Roam's right sidebar, and keep the planner open beside it. */
+function openInSidebar(uid, isPage) {
+  api().ui.rightSidebar.addWindow({ window: { type: isPage ? "outline" : "block", "block-uid": uid } });
+  try {
+    api().ui.rightSidebar.open();
+  } catch (e) {}
+  setTimeout(fitBesideSidebar, 150);
+  setTimeout(fitBesideSidebar, 600);
+}
+function fitBesideSidebar() {
+  const root = document.getElementById(PANEL_ID);
+  if (!root) return;
+  const sb = document.getElementById("right-sidebar");
+  const w = sb ? sb.getBoundingClientRect().width : 0;
+  root.style.right = w > 40 ? `${Math.round(w)}px` : "0px";
+  root.classList.toggle("rp-beside", w > 40);
+}
+
+/* ------------------------------------------------------ time-block editing */
+
+/* Keep a day's blocks in outline order that matches time order. */
+async function reorderSections(date) {
+  const plan = getDayPlans()[ymd(date)];
+  if (!plan) return;
+  const want = [...plan.sections].sort(bySectionTime);
+  const have = [...plan.sections].sort((a, b) => a.order - b.order);
+  if (want.every((s, i) => s.uid === have[i].uid)) return;
+  for (let i = 0; i < want.length; i++) await moveBlock(want[i].uid, plan.planUid, i);
+}
+async function createTimeBlock(date, start, end, name) {
+  const plan = await ensureDayPlan(date, { empty: true });
+  await createBlock(plan.planUid, blockLabel(start, end, name || "Block"));
+  await reorderSections(date);
+}
+async function updateTimeBlock(uid, fromDate, toDate, start, end, name) {
+  await updateBlock(uid, blockLabel(start, end, name));
+  if (!sameDay(fromDate, toDate)) {
+    const plan = await ensureDayPlan(toDate, { empty: true });
+    await moveBlock(uid, plan.planUid);
+  }
+  await reorderSections(toDate);
+}
+
+async function ensureTemplatesPage() {
+  return ensurePage(templatesTitle());
+}
+/* Save the week as a template (overwrites one with the same name). */
+async function saveTemplate(name, ws, snap) {
+  const pageUid = await ensureTemplatesPage();
+  const existing = getTemplates().find((t) => t.name === name);
+  if (existing) await deleteBlock(existing.uid);
+  const tUid = gen();
+  await createBlock(pageUid, name, "last", tUid);
+  for (let i = 0; i < 7; i++) {
+    const d = addDays(ws, i);
+    const labels = (snap.plans[ymd(d)]?.sections || []).map((s) => s.label);
+    if (!labels.length) continue;
+    const dUid = gen();
+    await createBlock(tUid, WEEKDAYS[d.getDay()], "last", dUid);
+    for (const l of labels) await createBlock(dUid, l);
+  }
+}
+/* Load a template into a week. "replace" removes the week's blocks that hold no tasks first. */
+async function loadTemplate(tpl, ws, mode) {
+  for (let i = 0; i < 7; i++) {
+    const d = addDays(ws, i);
+    const labels = templateDay(tpl, d) || [];
+    const plan = await ensureDayPlan(d, { empty: true });
+    if (mode === "replace") for (const s of plan.sections) if (!s.entries.length) await deleteBlock(s.uid);
+    const now = getDayPlans()[ymd(d)];
+    for (const l of labels) if (!now.sections.some((s) => s.label === l)) await createBlock(plan.planUid, l);
+    await reorderSections(d);
+  }
+}
+
+/* ------------------------------------------------------------------ timers */
+
+const hmOf = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const nowHM = () => hmOf(new Date());
+/* "20" or "20m" = 20 minutes ago, "1h", "1h15m", or a clock time like "9:40" (today). */
+function parseStartedAgo(s) {
+  s = String(s).trim().toLowerCase();
+  const now = new Date();
+  let m = s.match(/^(\d{1,2}):(\d{2})\s*(am|pm)?$/);
+  if (m) {
+    let h = +m[1];
+    if (m[3] === "pm" && h < 12) h += 12;
+    if (m[3] === "am" && h === 12) h = 0;
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, +m[2]);
+    return d <= now ? d : null;
+  }
+  m = s.match(/^(?:(\d+)\s*h)?\s*(?:(\d+)\s*m?(?:in)?)?$/);
+  if (!m || (!m[1] && !m[2])) return null;
+  const mins = (+m[1] || 0) * 60 + (+m[2] || 0);
+  const d = new Date(now.getTime() - mins * 60000);
+  return d.getDate() === now.getDate() ? d : new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0);
+}
+function openMinutes(session) {
+  const m = session.raw.match(OPEN_SESSION_RE);
+  if (!m) return 0;
+  const now = new Date();
+  let diff = now.getHours() * 60 + now.getMinutes() - (+m[1] * 60 + +m[2]);
+  if (diff < 0) diff += 1440;
+  return diff;
+}
+async function stopSession(session, end) {
+  const m = session.raw.match(OPEN_SESSION_RE);
+  if (!m) return;
+  const startMin = +m[1] * 60 + +m[2];
+  // Stopping "earlier" (because the next task was backdated) only works if that's after this one began.
+  if (end && end.getHours() * 60 + end.getMinutes() <= startMin) end = null;
+  const endHM = end ? hmOf(end) : nowHM();
+  const mins = end ? end.getHours() * 60 + end.getMinutes() - startMin : openMinutes(session);
+  await updateBlock(session.uid, `\`${pad(+m[1])}:${m[2]}\` - \`${endHM}\` (**${mins}'**)`);
+}
+async function startTimer(entryUid, from) {
+  const snap = snapshot();
+  if (snap.running) await stopSession(snap.running.open, from);
+  await createBlock(entryUid, `\`${from ? hmOf(from) : nowHM()}\``);
+}
+
+/* ------------------------------------------------------------------ modals */
+
+function modal(innerHtml, wire) {
+  return new Promise((resolve) => {
+    const bg = document.createElement("div");
+    bg.className = "rp-modal-bg";
+    bg.innerHTML = `<div class="rp-modal">${innerHtml}</div>`;
+    document.body.appendChild(bg);
+    const done = (v) => {
+      bg.remove();
+      resolve(v);
+    };
+    bg.addEventListener("mousedown", (e) => e.target === bg && done(undefined));
+    bg.addEventListener("keydown", (e) => e.key === "Escape" && (e.stopPropagation(), done(undefined)));
+    wire(bg, done);
+  });
+}
+/* Resolves to a Date, null (clear), or undefined (cancel). */
+function pickDate(title, allowClear) {
+  const t = today();
+  return modal(
+    `<div class="rp-modal-title">${esc(title)}</div>
+     <div class="rp-row"><button data-d="0">Today</button><button data-d="1">Tomorrow</button>
+       <button data-d="7">In a week</button>${allowClear ? `<button data-d="clear">Clear</button>` : ""}</div>
+     <div class="rp-row"><input type="date" class="rp-date" value="${ymd(t)}"><button class="rp-primary" data-d="input">Set</button></div>`,
+    (bg, done) => {
+      const input = bg.querySelector(".rp-date");
+      setTimeout(() => input.focus(), 0);
+      input.addEventListener("keydown", (e) => e.key === "Enter" && bg.querySelector('[data-d="input"]').click());
+      bg.querySelectorAll("button[data-d]").forEach((b) =>
+        b.addEventListener("click", () => {
+          const v = b.dataset.d;
+          if (v === "clear") return done(null);
+          if (v === "input") return input.value ? done(parseYmd(input.value)) : null;
+          done(addDays(t, Number(v)));
+        })
+      );
+    }
+  );
+}
+/* Change an entry on the Projects page to a category, project or milestone (by its tag; checkbox follows). */
+async function setNodeType(n, type) {
+  let s = n.raw.replace(new RegExp(TYPE_TAG_RE.source, "gi"), "").trim();
+  if (type === "category") s = s.replace(TODO_RE, "").replace(DONE_RE, "").trim();
+  else if (!TODO_RE.test(s) && !DONE_RE.test(s)) s = `{{[[TODO]]}} ${s}`;
+  // A top-level entry is a category by default, so it needs no tag.
+  if (!(type === "category" && n.depth === 0)) s = `${s} #${type}`;
+  await updateBlock(n.uid, s);
+}
+/* Plan one task for a month, a week or a day. Plans stack: a task can be on a month, a week in it and a day in that.
+ * - Same level: moves it (one month, one week, one day at a time).
+ * - More general plans that don't contain the new one are dropped (a January week drops a December month).
+ * - More specific plans stay, unless removeSpecific (the user chose "just plan it for …").
+ * Day entries with tracked time are never touched: they're a record of work done. */
+const LEVEL = { month: 0, week: 1, day: 2 };
+async function setPlan(uid, level, date, opts = {}) {
+  const t = today();
+  const curWeek = weekStartOf(t);
+  const curMonth = new Date(t.getFullYear(), t.getMonth(), 1);
+  const L = level === "none" ? -1 : LEVEL[level];
+  const dropped = [];
+  // Which month and week plans may stay.
+  const keepMonth = (key) => {
+    if (level === "none") return false;
+    if (L > 0) {
+      // General level: keep only if it contains the target.
+      if (level === "day") return key === monthTitle(date);
+      return key === monthTitle(date) || key === monthTitle(addDays(date, 6));
+    }
+    return key === monthTitle(date);
+  };
+  const keepWeek = (key) => {
+    if (level === "none") return false;
+    if (level === "day") return key === weekTitle(date);
+    if (level === "week") return key === weekTitle(date);
+    return !opts.removeSpecific; // planning a month: weeks are more specific
+  };
+  for (const y of new Set([t.getFullYear(), t.getFullYear() + 1, date ? date.getFullYear() : t.getFullYear()]))
+    for (const c of yearIndex(y).containers) {
+      const isM = c.key.startsWith("m:");
+      if (keyStart(c.key) < (isM ? curMonth : curWeek)) continue;
+      if (isM ? keepMonth(c.key) : keepWeek(c.key)) continue;
+      for (const e of getPool(c.key))
+        if (e.taskUid === uid) {
+          await deleteBlock(e.uid);
+          // A broader plan that no longer fits (not a same-level move): tell the user.
+          const lvl = isM ? 0 : 1;
+          if (L > lvl) dropped.push(isM ? MONTHS[keyStart(c.key).getMonth()] : `week ${weekNum(keyStart(c.key))}`);
+        }
+    }
+  const upcoming = Object.values(getDayPlans())
+    .filter((p) => p.date >= t)
+    .flatMap((p) => p.sections.flatMap((s) => s.entries.map((e) => ({ ...e, date: p.date }))))
+    .filter((e) => e.taskUid === uid && !(e.sessions && e.sessions.length));
+  if (level === "day") {
+    const keep = upcoming.find((e) => sameDay(e.date, date));
+    for (const e of upcoming) if (e !== keep) await deleteBlock(e.uid);
+    if (!keep) await place({ taskUid: uid }, { kind: "section", date, label: null });
+  } else if (level === "none" || opts.removeSpecific) {
+    for (const e of upcoming) await deleteBlock(e.uid);
+  }
+  if (level === "week" || level === "month") await place({ taskUid: uid }, { kind: "pool", title: level === "week" ? weekTitle(date) : monthTitle(date) });
+  if (typeof syncStart === "function") await syncStart(uid);
+  return dropped;
+}
+const planLabel = (level, d) => (level === "month" ? MONTHS[d.getMonth()] : level === "week" ? `week ${weekNum(d)} (${weekRange(d)})` : shortDate(d));
+function askGeneral(specific, target) {
+  return modal(
+    `<div class="rp-modal-title">Plan for ${esc(target)}?</div>
+     <div>This is already planned for ${esc(specific)}. Do you want to remove that and just plan it for ${esc(target)}?</div>
+     <div class="rp-row"><button data-v="">Cancel</button><span style="flex:1"></span><button data-v="both">Keep both</button><button class="rp-primary" data-v="just">Just ${esc(target)}</button></div>`,
+    (bg, done) => bg.querySelectorAll("button[data-v]").forEach((b) => b.addEventListener("click", () => done(b.dataset.v)))
+  );
+}
+
+/* ------------------------------------------------- Time Tracker categories
+ * Keeps Block & Conquer's categories, projects and milestones mirrored as plain text under the
+ * "Categories" block on [[roam/depot/time tracker]], in the same hierarchy, after anything the user put there.
+ * Mirror blocks have uids "bc-" + the Projects-page block's uid, so they're recognisable and stable
+ * (Time Tracker can match by text, page ref or block ref; renames carry over). Writes skip undo on purpose. */
+const TT_PAGE = "roam/depot/time tracker";
+const isMirror = (uid) => uid.length === 12 && uid.startsWith("bc-");
+let ttBusy = false;
+let ttAgain = false;
+let ttTimer = null;
+function scheduleTTSync(delay = 1500) {
+  clearTimeout(ttTimer);
+  ttTimer = setTimeout(syncTimeTracker, delay);
+}
+function ttCategoriesBlock() {
+  const page = pageUidByTitle(TT_PAGE);
+  if (!page) return null;
+  return childrenOf(page).find((c) => /categor/i.test(c.string) && !isMirror(c.uid)) || null;
+}
+async function syncTimeTracker() {
+  if (setting("ttMirror", true) === false) return;
+  if (ttBusy) return void (ttAgain = true);
+  ttBusy = true;
+  try {
+    const cat = ttCategoriesBlock();
+    const tree = cat && getTree();
+    if (!cat || !tree) return;
+    const W = api().data;
+    // What's there now: every mirror block under the Categories block.
+    const have = {};
+    const walk = (uid) => {
+      for (const c of childrenOf(uid)) {
+        if (isMirror(c.uid)) have[c.uid] = { ...c, parent: uid };
+        walk(c.uid);
+      }
+    };
+    walk(cat.uid);
+    const want = new Set();
+    const place = async (nodes, parentUid) => {
+      // Completed projects stay listed, so Time Tracker's stats for them keep working.
+      const open = nodes;
+      for (const n of open) {
+        const mu = `bc-${n.uid}`;
+        want.add(mu);
+        const label = n.label.trim() || n.title;
+        if (!have[mu]) {
+          await W.block.create({ location: { "parent-uid": parentUid, order: "last" }, block: { uid: mu, string: label } });
+          have[mu] = { uid: mu, string: label, parent: parentUid };
+        } else {
+          if (have[mu].string !== label) await W.block.update({ block: { uid: mu, string: label } });
+          if (have[mu].parent !== parentUid) {
+            await W.block.move({ location: { "parent-uid": parentUid, order: "last" }, block: { uid: mu } });
+            have[mu].parent = parentUid;
+          }
+        }
+      }
+      // Keep the user's own blocks first, then ours in the Projects page's order.
+      const kids = childrenOf(parentUid);
+      const ours = kids.filter((k) => isMirror(k.uid)).map((k) => k.uid);
+      const order = open.map((n) => `bc-${n.uid}`);
+      const tail = kids.slice(kids.length - ours.length).map((k) => k.uid);
+      if (ours.join() !== order.filter((u) => ours.includes(u)).join() || tail.join() !== ours.join())
+        for (const u of order) await W.block.move({ location: { "parent-uid": parentUid, order: "last" }, block: { uid: u } });
+      for (const n of open) await place(n.children, `bc-${n.uid}`);
+    };
+    await place(tree.roots, cat.uid);
+    // Gone from the Projects page: remove ours, keeping anything the user nested under it.
+    for (const u of Object.keys(have)) {
+      if (want.has(u)) continue;
+      for (const k of childrenOf(u)) if (!isMirror(k.uid)) await W.block.move({ location: { "parent-uid": cat.uid, order: "last" }, block: { uid: k.uid } });
+      await W.block.delete({ block: { uid: u } });
+    }
+  } catch (e) {
+    console.error("[block-and-conquer] time tracker sync", e);
+  } finally {
+    ttBusy = false;
+    if (ttAgain) {
+      ttAgain = false;
+      scheduleTTSync(300);
+    }
+  }
+}
+
+/* Delete a task: the block itself (with its notes and subtasks) and its entries in month, week and day plans.
+ * Day entries with tracked time keep their time logs; the entry becomes the task's text so the record still reads. */
+function taskFootprint(uid) {
+  const t = today();
+  const pools = [];
+  for (const y of new Set([t.getFullYear() - 1, t.getFullYear(), t.getFullYear() + 1]))
+    for (const c of yearIndex(y).containers) for (const e of getPool(c.key)) if (e.taskUid === uid) pools.push(e);
+  const days = Object.values(getDayPlans()).flatMap((p) => p.sections.flatMap((s) => s.entries)).filter((e) => e.taskUid === uid);
+  return { pools, days, kids: childrenOf(uid).length };
+}
+async function deleteTask(uid) {
+  const text = plain(getString(uid) || "");
+  const f = taskFootprint(uid);
+  for (const e of f.pools) await deleteBlock(e.uid);
+  for (const e of f.days) {
+    if (e.sessions && e.sessions.length) await updateBlock(e.uid, text);
+    else await deleteBlock(e.uid);
+  }
+  await deleteBlock(uid);
+}
+function confirmDeleteTask(uid) {
+  const text = plain(getString(uid) || "");
+  const f = taskFootprint(uid);
+  const bits = [];
+  if (f.kids) bits.push(`its ${f.kids} note${f.kids === 1 ? "" : "s"} and subtasks`);
+  const plans = f.pools.length + f.days.filter((e) => !(e.sessions && e.sessions.length)).length;
+  if (plans) bits.push(`${plans} plan${plans === 1 ? "" : "s"}`);
+  const tracked = f.days.some((e) => e.sessions && e.sessions.length);
+  return modal(
+    `<div class="rp-modal-title">Delete “${esc(text)}”?</div>
+     <div>This deletes the block from your graph${bits.length ? `, along with ${esc(bits.join(" and "))}` : ""}.${tracked ? " Tracked time stays on its days as a record." : ""} Undo brings it back.</div>
+     <div class="rp-row"><span style="flex:1"></span><button data-v="">Cancel</button><button class="rp-primary rp-dangerbtn" data-v="yes">Delete</button></div>`,
+    (bg, done) => bg.querySelectorAll("button[data-v]").forEach((b) => b.addEventListener("click", () => done(b.dataset.v === "yes")))
+  );
+}
+
+async function setNodeDue(n, date) {
+  let s = n.raw.replace(DUE_STRIP_RE, "");
+  const tag = s.match(TYPE_TAG_RE);
+  const due = date ? ` due [[${dayTitle(date)}]]` : "";
+  // Keep the type tag last: "[[Writing]] due [[…]] #project".
+  s = tag ? s.replace(TYPE_TAG_RE, "").trimEnd() + due + ` #${tag[1].toLowerCase()}` : s.trimEnd() + due;
+  await updateBlock(n.uid, s);
+}
+/* Everything with a due date, by day: open tasks plus open projects and milestones. */
+function dueByDay(snap) {
+  if (snap.dueByDay) return snap.dueByDay;
+  const out = {};
+  const put = (d, item) => (out[ymd(d)] = out[ymd(d)] || []).push(item);
+  for (const t of snap.tasks) if (t.due && !t.someday) put(t.due, { kind: "task", label: plain(t.raw), uid: t.uid });
+  const tree = organize(snap).tree;
+  if (tree) for (const n of Object.values(tree.nodes)) if (n.due && !n.done && n.type !== "category") put(n.due, { kind: n.type, label: n.label, uid: n.uid });
+  for (const list of Object.values(out)) list.sort((a, b) => (a.kind === "task") - (b.kind === "task"));
+  return (snap.dueByDay = out);
+}
+const showDue = () => setting("showDue", true) !== false;
+const dueTip = (list) => esc(list.map((x) => `${x.kind === "task" ? "" : x.kind === "project" ? "⚑ " : "◆ "}${x.label}`).join("\n"));
+function dueChips(list, max = 3) {
+  if (!list || !list.length) return "";
+  const shown = list.slice(0, max).map((x) => `<span class="rp-duemk rp-duemk-${x.kind}" title="Due: ${esc(x.label)}">${x.kind === "task" ? "" : x.kind === "project" ? "⚑ " : "◆ "}${esc(x.label)}</span>`);
+  if (list.length > max) shown.push(`<span class="rp-duemk rp-duemore" title="${dueTip(list.slice(max))}">+${list.length - max}</span>`);
+  return shown.join("");
+}
+
+function confirmNodeDone(n) {
+  return confirmBox(`Mark the ${n.type} “${n.label}” done? It will be hidden from the planner.`, "Mark done");
+}
+function nodeMenu(n) {
+  const types = [
+    ["category", ICON.folder, "Category"],
+    ["project", ICON.flag, "Project"],
+    ["milestone", ICON.milestone, "Milestone"],
+  ];
+  return modal(
+    `<div class="rp-modal-title">${esc(n.label)}</div>
+     <div class="rp-hint">Type</div>
+     <div class="rp-row rp-typepick">${types.map(([k, ic, l]) => `<button data-v="type:${k}" class="${n.type === k ? "rp-on" : ""}">${ic}${l}</button>`).join("")}</div>
+     ${n.type !== "category" ? `<div class="rp-hint">Due</div><div class="rp-row"><span>${n.due ? esc(shortDate(n.due)) : "No due date"}</span><button data-v="due">${n.due ? "Change…" : "Set…"}</button></div>` : ""}
+     <div class="rp-row">${n.type !== "category" ? `<button data-v="done">Mark done…</button>` : ""}<button data-v="open">Open in sidebar ↗</button><span style="flex:1"></span><button data-v="">Close</button></div>`,
+    (bg, done) => bg.querySelectorAll("button[data-v]").forEach((b) => b.addEventListener("click", () => done(b.dataset.v)))
+  );
+}
+
+/* The running timer, floating over Roam's own pages while the planner is closed. */
+const FLOAT_ID = "rp-floattimer";
+function findRunning() {
+  for (const p of Object.values(getDayPlans())) for (const s of p.sections) for (const e of s.entries) if (e.open && e.taskUid) return e;
+  return null;
+}
+function refreshFloatTimer() {
+  let el = document.getElementById(FLOAT_ID);
+  const run = document.getElementById(PANEL_ID) ? null : findRunning();
+  if (!run) return el?.remove();
+  if (!el) {
+    el = document.createElement("div");
+    el.id = FLOAT_ID;
+    el.addEventListener("click", async (ev) => {
+      if (ev.target.closest("[data-float=stop]")) {
+        const r = findRunning();
+        if (r) await act(() => stopSession(r.open), "stop timer");
+        return refreshFloatTimer();
+      }
+      openPanel("day");
+    });
+    document.body.appendChild(el);
+  }
+  el.title = "Open Block & Conquer";
+  el.innerHTML = `<span class="rp-dot"></span><span class="rp-runtext">${esc(plain(getString(run.taskUid) || ""))}</span>
+    <b>${openMinutes(run.open)}m</b><button data-float="stop">Stop</button>`;
+}
+
+function confirmBox(text, yes = "Yes") {
+  return modal(
+    `<div class="rp-modal-title">${esc(text)}</div>
+     <div class="rp-row"><button data-v="no">Cancel</button><button class="rp-primary" data-v="yes">${esc(yes)}</button></div>`,
+    (bg, done) => bg.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => done(b.dataset.v === "yes")))
+  );
+}
+function promptBox(title, placeholder, value = "") {
+  return modal(
+    `<div class="rp-modal-title">${esc(title)}</div>
+     <div class="rp-row"><input class="rp-date rp-wide" placeholder="${esc(placeholder)}" value="${esc(value)}"><button class="rp-primary" data-v="ok">OK</button></div>`,
+    (bg, done) => {
+      const input = bg.querySelector("input");
+      setTimeout(() => input.focus(), 0);
+      const ok = () => input.value.trim() && done(input.value.trim());
+      input.addEventListener("keydown", (e) => e.key === "Enter" && ok());
+      bg.querySelector("button").addEventListener("click", ok);
+    }
+  );
+}
+function pickNode(org) {
+  const rows = [];
+  const walk = (n) => {
+    rows.push(`<button class="rp-nodepick" data-uid="${esc(n.uid)}" style="padding-left:${12 + n.depth * 18}px">${ICON[n.depth ? "flag" : "folder"]}<span>${esc(n.label)}</span></button>`);
+    n.children.forEach(walk);
+  };
+  (org.tree ? org.tree.roots : []).forEach(walk);
+  return modal(
+    `<div class="rp-modal-title">Move to…</div>
+     <div class="rp-nodelist"><button class="rp-nodepick" data-uid="">${ICON.inbox}<span>Inbox (no project)</span></button>${rows.join("")}</div>`,
+    (bg, done) => bg.querySelectorAll(".rp-nodepick").forEach((b) => b.addEventListener("click", () => done(b.dataset.uid ? org.tree.nodes[b.dataset.uid] : null)))
+  );
+}
+

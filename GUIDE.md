@@ -1,0 +1,92 @@
+# Block & Conquer: the guide
+
+Everything Block & Conquer does, and where it keeps things in your graph. For the short version, see the [README](README.md).
+
+## How it works
+
+Any `{{[[TODO]]}}` block in your graph is a task. You organize projects on one page, then plan in stages, from broad to specific:
+
+1. **Months.** Drag projects or tasks into the months you'll work on them.
+2. **Weeks.** Each month's plan, including the open tasks of its projects, is in the sidebar. Drag them into weeks.
+3. **Schedule.** Lay out the week's time blocks ("9:00–12:00 Deep work"). Draw them by dragging in the grid, or apply a saved template. Give a block a color and every block with that name gets the same one.
+4. **Days.** Drag the week's tasks into specific time blocks on specific days.
+5. **Today.** Work the day: start and stop timers, check things off, and see what was left behind from earlier days.
+
+A task can be planned for a month, a week and a day at the same time. Planning more specifically adds to what's there. Planning more generally (say, back to just the month) asks before removing the more specific plans. In each view's sidebar, anything already planned for that stage is greyed out, so you can see what's left.
+
+### The views
+
+- **Master list.** Every open task in Finder-style columns (category › project › milestone › task), or as a board grouped by due date. Select a task to see its details, or delete it. Click **Planned** to plan it for a day, a week or a month in one click. Use the arrow keys to move around; press T to add a task, P a project, M a milestone or C a category to whatever you're looking at. Use a project's **⋯** menu (or right-click) to make it a category, project or milestone, give it a due date, or mark it done.
+- **Months.** Twelve months at a glance, each with its plan and a mini calendar.
+- **Weeks.** Weeks laid out as a calendar, with the month plans in between.
+- **Schedule.** The week's time blocks, with templates.
+- **Days.** The seven days of the week side by side, with their time blocks.
+
+![Days: the week's days side by side, with their time blocks](https://raw.githubusercontent.com/ymshulman/roam-block-and-conquer/main/docs/screenshots/days.png)
+
+- **Today.** One day's time blocks, with timers.
+
+Each view has a sidebar with tabs:
+
+- **This week** or **This month**: the period you're planning from.
+- **Left behind** (Today and Days): tasks planned for an earlier day that aren't done.
+- **Projects**: your projects as a collapsible tree.
+- **Due**: overdue, today, the next 7 days, and later.
+
+The **◆ Due dates** button on Weeks, Months, Schedule and Days marks when tasks, projects and milestones are due.
+
+### Editing tasks
+
+Hover a task and click **⋮** for its details: edit its text, plan it, set its due date, move it to a project, or delete it. You can also click a task's text to edit it in place (Enter saves, Esc cancels), or right-click a task for its details.
+
+### Timers
+
+Press ▶ on a task in a time block to start a timer, and ■ to stop it. Timers use the format of the Time Tracker extension from Roam Depot, so the two extensions agree. Shift-click ▶ if you started earlier: enter "20" (minutes ago), "1h15m", or a time like "9:40". While the planner is closed, a running timer floats in the corner of Roam.
+
+### Also
+
+- **Context.** A badge on a task shows its notes and subtasks. Click it to see where the task was written, and open it in Roam's right sidebar. The planner moves aside so both stay usable.
+- **Undo.** ↶ Undo (or ⌘Z) reverses the last change, whether it's a checkbox, a drag or a whole template. It goes back up to 50 steps.
+- **Inbox and Triage.** Tasks that aren't filed under a project are in the **Inbox**. Ones older than 90 days, with no due date and never planned, move to **Triage**. *Process Triage & Inbox* (experimental) lets you clear them a page at a time, or one by one with single keys.
+
+![Triage, grouped by page: clear a whole page at once](https://raw.githubusercontent.com/ymshulman/roam-block-and-conquer/main/docs/screenshots/triage.png)
+
+![Triage, one by one: single-key decisions with the task's context](https://raw.githubusercontent.com/ymshulman/roam-block-and-conquer/main/docs/screenshots/triage-one.png)
+
+- **From anywhere in Roam.** With the cursor in a block, use the command palette or the block's right-click menu: *Plan for today*, *Plan for tomorrow*, *Plan for a day…*, *Add to this week*, *Add to this month*, *Set due date…*.
+
+## Where things live in your graph
+
+Everything is plain Roam blocks and pages, so your plans are readable and editable without the extension. Block & Conquer's pages share one namespace, `Block & Conquer/` by default.
+
+| What | Where |
+|---|---|
+| Categories, projects and milestones | `Block & Conquer/Projects`. Top-level blocks are categories, the blocks under them are projects (`#project`), and the blocks under those are milestones (`#milestone`). Tags are added automatically by level; edit a tag to change the type. Projects and milestones have a checkbox and can carry `due [[date]]`. |
+| Which project a task belongs to | A tag or link to the project's page (`#[[Writing]]`), or being written on or under that page. |
+| Month and week plans | One page per year, such as `Block & Conquer/2026`, with blocks like `December` and `Week 49 · Nov 29 – Dec 5` holding `((task))` references and `[[Project]]` links. |
+| Day plans and time blocks | A `**Day plan**` block on the daily note, with time blocks under it (`9:00-11:00 Deep work`) and `((task))` references under those. |
+| Schedule templates | `Block & Conquer/Schedule templates`: template › weekday (or Weekdays / Weekend / Default) › time blocks. |
+| Time logs | Under the task's entry in a day plan: `` `10:05` - `10:40` (**35'**) ``. |
+| Due date, Someday, project | On the task line in plain English: `due [[December 15th, 2026]]`, `#someday`, `#[[Writing]]`. |
+
+### Better Tasks
+
+If you use [Better Tasks](https://github.com/mlava/better-tasks), Block & Conquer reads and writes its attributes (due, start, project, Someday) through Better Tasks itself, using your attribute names. Planning a task for a day also sets its start date, so Better Tasks' Today view matches your plan. This switches on automatically when Better Tasks is installed. You can also set it in Settings ("Better Tasks user?").
+
+### Time Tracker categories
+
+If you use the Time Tracker extension, Block & Conquer keeps your categories, projects and milestones listed as Time Tracker categories, in plain text and in the same hierarchy. They go under the **Categories** block on `[[roam/depot/time tracker]]`, after any categories you added yourself, which are never touched. The list stays current whether you change projects in the planner or directly on the Projects page. Completed projects stay on the list, so Time Tracker's stats for them keep working.
+
+## Settings
+
+In Roam's **Settings → Block & Conquer**:
+
+- **Time format:** 12-hour, 24-hour, or Automatic (follows your computer).
+- **Week starts on:** Sunday or Monday.
+- **Schedule hours:** when the Schedule grid starts and ends.
+- **Default day sections:** what a day with no time blocks starts with (default: Anytime).
+- **Better Tasks user?:** Automatic, Yes or No.
+- **Page namespace:** where Block & Conquer's pages live. If you change it, the planner offers to rename existing pages.
+- **Triage threshold:** how many days old an unfiled task must be to count as Triage (default: 90).
+- **Link in Roam's left sidebar:** on or off.
+- **Mirror projects to Time Tracker:** on or off (see below).

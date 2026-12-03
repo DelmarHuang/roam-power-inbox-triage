@@ -1,0 +1,4234 @@
+/*
+ * Block & Conquer v0.30
+ * A Marvin-style planning layer for Roam Research.
+ *
+ *  Tasks        every open {{[[TODO]]}} in the graph, wherever it was written.
+ *  Attributes   Better Tasks format, as child blocks of the task:
+ *                 BT_attrDue:: [[December 15th, 2026]]   BT_attrGTD:: Someday   BT_attrProject:: [[Writing]]
+ *  Pages        everything lives under one namespace (default "Block & Conquer"):
+ *                 Block & Conquer/Projects             outline: categories > projects > subprojects
+ *                 Block & Conquer/Schedule templates   template > weekday > time blocks
+ *                 Block & Conquer/2026                 one page per year; month and week plans as sibling blocks:
+ *                                                December
+ *                                                  ((task)) / [[Project]]
+ *                                                Week 49 · Nov 29 – Dec 5
+ *                                                  ((task)) / [[Project]]
+ *  Day plans    a "**Day plan**" block on the daily note; children are time blocks
+ *               ("9:00-11:00 Deep work"); grandchildren are ((task)) entries.
+ *  Timers       child blocks of a day entry, Time Tracker format: `10:05` - `10:40` (**35'**)
+ */
+
+const PANEL_ID = "rp-overlay";
+const STYLE_ID = "rp-style";
+const TOPBAR_ID = "rp-topbar-btn";
+
+const TODO_RE = /^\{\{\[\[TODO\]\]\}\}\s*|^\{\{TODO\}\}\s*/;
+const DONE_RE = /^\{\{\[\[DONE\]\]\}\}\s*|^\{\{DONE\}\}\s*/;
+// Inline due dates: "due [[December 20th, 2026]]" (also "due: [[…]]" and the older "📅 [[…]]").
+const DUE_RE = /(?:📅|\bdue:?)\s*\[\[([^\]]+)\]\]/i;
+const DUE_STRIP_RE = /\s*(?:📅|\bdue:?)\s*\[\[[^\]]+\]\]/gi;
+const SOMEDAY_RE = /\s*#someday\b/gi;
+const REF_RE = /\(\(([^()\s]+)\)\)/;
+const ELAPSED_RE = /\(\*\*(?:(\d+)\s*h\s*)?(\d+)\s*'\*\*\)/g;
+const OPEN_SESSION_RE = /^`(\d{1,2}):(\d{2})`\s*$/;
+const TIME_RE = /^\s*(\d{1,2}):(\d{2})\s*[-–—]\s*(\d{1,2}):(\d{2})\s*/;
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const MON3 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const DAY_MS = 86400000;
+
+let extAPI = null;
+let tickTimer = null;
+const ui = {
+  view: "day",
+  date: today(),
+  filter: "",
+  showSomeday: false,
+  unplannedOnly: false,
+  collapsed: { stale: true },
+  masterMode: "columns",
+  mpath: [],
+  mcol: 0,
+  adding: null,
+  sideTab: {},
+  open: {},
+  planMonth: null,
+  sched: { sel: null, editing: null },
+};
+
+/* ---------------------------------------------------------------- settings */
+
+function setting(key, fallback) {
+  const v = extAPI && extAPI.settings.get(key);
+  return v === undefined || v === null || v === "" ? fallback : v;
+}
+const prefix = () => String(setting("prefix", "Block & Conquer")).replace(/\/+$/, "").trim() || "Block & Conquer";
+const dayPlanLabel = () => setting("dayPlanLabel", "**Day plan**");
+const projectsTitle = () => `${prefix()}/Projects`;
+const templatesTitle = () => `${prefix()}/Schedule templates`;
+const yearTitle = (y) => `${prefix()}/${y}`;
+const staleDays = () => Number(setting("staleDays", "90")) || 90;
+/* --------------------------------------------------- Better Tasks bridge
+ * Better Tasks (mlava/better-tasks) registers tools on window.RoamExtensionTools["better-tasks"].
+ * When it's installed we change tasks through its bt_modify tool, so its pills, props and activity log stay right,
+ * and we read the attribute names (and aliases) the user configured there. */
+const BT_DEFAULTS = { due: "BT_attrDue", start: "BT_attrStart", gtd: "BT_attrGTD", project: "BT_attrProject" };
+let btNames = null; // { due: [names...], start: [...], gtd: [...], project: [...] } from bt_get_attributes
+const btTools = () => (typeof window !== "undefined" && window.RoamExtensionTools && window.RoamExtensionTools["better-tasks"]) || null;
+const btTool = (name) => (btTools()?.tools || []).find((t) => t.name === name) || null;
+/* "Better Tasks user?" setting: Automatic (on when Better Tasks is installed), Yes, No. */
+function useBT() {
+  const m = setting("btMode", "Automatic");
+  return m === "Yes" || (m !== "No" && !!btTools());
+}
+async function loadBTNames() {
+  const tool = btTool("bt_get_attributes");
+  if (!tool) return;
+  try {
+    const r = await tool.execute({});
+    const out = {};
+    for (const a of r?.attributes || []) if (BT_DEFAULTS[a.id]) out[a.id] = [a.name, ...(a.aliases || [])].filter(Boolean);
+    if (Object.keys(out).length) btNames = out;
+  } catch (e) {}
+}
+/* Every name an attribute may be stored under (configured name, aliases, default). */
+const attrNamesFor = (which) => [...new Set([...(btNames?.[which] || []), BT_DEFAULTS[which]])];
+const attrWriteName = (which) => (btNames?.[which] || [])[0] || BT_DEFAULTS[which];
+const dayStartHour = () => Number(setting("dayStart", "7")) || 7;
+const dayEndHour = () => Number(setting("dayEnd", "22")) || 22;
+
+/* ------------------------------------------------------------------- dates */
+
+function today() {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  return d;
+}
+const pad = (n) => String(n).padStart(2, "0");
+const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const parseYmd = (s) => {
+  const [y, m, d] = s.split("-").map(Number);
+  return new Date(y, m - 1, d);
+};
+function addDays(d, n) {
+  const x = new Date(d);
+  x.setDate(x.getDate() + n);
+  x.setHours(0, 0, 0, 0);
+  return x;
+}
+function weekStartOf(d) {
+  const ws = setting("weekStart", "Sunday") === "Monday" ? 1 : 0;
+  const x = new Date(d);
+  x.setHours(0, 0, 0, 0);
+  return addDays(x, -((x.getDay() - ws + 7) % 7));
+}
+const monthKey = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
+/* Month and week plans are blocks on the year page, addressed by key: "m:2026-12", "w:2026-11-29". */
+const weekTitle = (d) => `w:${ymd(weekStartOf(d))}`;
+const monthTitle = (d) => `m:${monthKey(d)}`;
+const isMonthPool = (key) => String(key || "").startsWith("m:");
+const api = () => window.roamAlphaAPI;
+const dayTitle = (d) => api().util.dateToPageTitle(d);
+const dayUid = (d) => api().util.dateToPageUid(d);
+function titleToDate(t) {
+  if (!t) return null;
+  const iso = String(t).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (iso) return new Date(+iso[1], +iso[2] - 1, +iso[3]);
+  try {
+    const d = api().util.pageTitleToDate(t);
+    if (d && !isNaN(d)) {
+      d.setHours(0, 0, 0, 0);
+      return d;
+    }
+  } catch (e) {}
+  return null;
+}
+const sameDay = (a, b) => !!(a && b) && ymd(a) === ymd(b);
+const shortDate = (d) => d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+function weekNum(ws) {
+  const s1 = weekStartOf(new Date(addDays(ws, 6).getFullYear(), 0, 1));
+  return Math.round((ws - s1) / (7 * DAY_MS)) + 1;
+}
+function weekRange(ws) {
+  const we = addDays(ws, 6);
+  return ws.getMonth() === we.getMonth()
+    ? `${MON3[ws.getMonth()]} ${ws.getDate()}–${we.getDate()}`
+    : `${MON3[ws.getMonth()]} ${ws.getDate()} – ${MON3[we.getMonth()]} ${we.getDate()}`;
+}
+const hm = (mins) => `${Math.floor(mins / 60)}:${pad(mins % 60)}`; // how times are written in the graph (24-hour)
+/* How times are shown: Settings → "Time format" (Automatic follows the computer's clock setting). */
+function use12h() {
+  const f = setting("timeFormat", "Automatic");
+  if (f === "12-hour") return true;
+  if (f === "24-hour") return false;
+  try {
+    const hc = new Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions().hourCycle;
+    return hc === "h11" || hc === "h12";
+  } catch (e) {
+    return false;
+  }
+}
+const t12 = (mins, suffix = true) => {
+  const h = Math.floor(mins / 60) % 24;
+  const m = mins % 60;
+  return `${h % 12 || 12}${m ? `:${pad(m)}` : ""}${suffix ? (h < 12 ? "am" : "pm") : ""}`;
+};
+const tm = (mins) => (use12h() ? t12(mins) : hm(mins));
+// A range: "9–11:30am", "11am–1pm" in 12-hour; "9:00–11:30" in 24-hour.
+const tmRange = (a, b) => {
+  if (!use12h()) return `${hm(a)}–${hm(b)}`;
+  const same = Math.floor(a / 720) === Math.floor(b / 720);
+  return `${t12(a, !same)}–${t12(b)}`;
+};
+const hourLabel = (h) => (use12h() ? t12(h * 60) : `${h}:00`);
+
+/* ------------------------------------------------------------------ helpers */
+
+const q = (query, ...args) => api().data.q(query, ...args);
+const gen = () => api().util.generateUID();
+const esc = (s) =>
+  String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+function getString(uid) {
+  const r = api().data.pull("[:block/string]", [":block/uid", uid]);
+  return r ? r[":block/string"] : null;
+}
+function pageUidByTitle(title) {
+  const r = q("[:find ?u :in $ ?t :where [?p :node/title ?t] [?p :block/uid ?u]]", title);
+  return r.length ? r[0][0] : null;
+}
+/* --------------------------------------------------------------- undo
+ * Every write goes through the helpers below. While an action runs (see act()), each helper records how to
+ * reverse itself; one Undo replays those in reverse, so a drag, a checkbox or a whole template undoes as one step. */
+let txn = null;
+const undoStack = [];
+const record = (label, fn) => txn && txn.push({ label, fn });
+function parentOf(uid) {
+  const r = q("[:find ?pu ?o :in $ ?u :where [?b :block/uid ?u] [?p :block/children ?b] [?p :block/uid ?pu] [?b :block/order ?o]]", uid);
+  return r.length ? { parent: r[0][0], order: r[0][1] } : null;
+}
+function subtree(uid) {
+  return { uid, string: getString(uid) ?? "", children: childrenOf(uid).map((c) => subtree(c.uid)) };
+}
+async function restoreTree(node, parent, order) {
+  await api().data.block.create({ location: { "parent-uid": parent, order }, block: { uid: node.uid, string: node.string } });
+  for (let i = 0; i < node.children.length; i++) await restoreTree(node.children[i], node.uid, i);
+}
+
+async function ensurePage(title, uid) {
+  invalidate();
+  const existing = pageUidByTitle(title);
+  if (existing) return existing;
+  const u = uid || gen();
+  await api().data.page.create({ page: { title, uid: u } });
+  record("create page", () => api().data.page.delete({ page: { uid: u } }));
+  return u;
+}
+async function createBlock(parentUid, string, order = "last", uid) {
+  invalidate();
+  const u = uid || gen();
+  await api().data.block.create({ location: { "parent-uid": parentUid, order }, block: { string, uid: u } });
+  record("create", () => api().data.block.delete({ block: { uid: u } }));
+  return u;
+}
+async function updateBlock(uid, string) {
+  invalidate();
+  const old = getString(uid);
+  await api().data.block.update({ block: { uid, string } });
+  if (old != null && old !== string) record("edit", () => api().data.block.update({ block: { uid, string: old } }));
+}
+async function deleteBlock(uid) {
+  invalidate();
+  const where = parentOf(uid);
+  const tree = where ? subtree(uid) : null;
+  await api().data.block.delete({ block: { uid } });
+  if (tree) record("delete", () => restoreTree(tree, where.parent, where.order));
+}
+async function moveBlock(uid, parentUid, order = "last") {
+  invalidate();
+  const where = parentOf(uid);
+  await api().data.block.move({ location: { "parent-uid": parentUid, order }, block: { uid } });
+  if (where) record("move", () => api().data.block.move({ location: { "parent-uid": where.parent, order: where.order }, block: { uid } }));
+}
+function childrenOf(uid) {
+  return q("[:find ?u ?s ?o :in $ ?pu :where [?p :block/uid ?pu] [?p :block/children ?c] [?c :block/uid ?u] [?c :block/string ?s] [?c :block/order ?o]]", uid)
+    .map(([u, s, o]) => ({ uid: u, string: s, order: o }))
+    .sort((a, b) => a.order - b.order);
+}
+
+let hierTitles = [];
+/* Plain text for display: drop checkbox, inline due/someday and project tags; resolve one level of block refs. */
+function plain(s) {
+  if (!s) return "";
+  // Hide inline due marks only when the link really is a date ("due [[Steve]]" stays as written).
+  let t = s.replace(TODO_RE, "").replace(DONE_RE, "").replace(DUE_STRIP_RE, (m) => (titleToDate(m.match(/\[\[([^\]]+)\]\]/)[1]) ? "" : m)).replace(SOMEDAY_RE, "");
+  for (const h of hierTitles) {
+    t = t.replace(new RegExp(`\\s*#\\[\\[${reEsc(h)}\\]\\]`, "g"), "");
+    if (/^[\w\-/]+$/.test(h)) t = t.replace(new RegExp(`\\s*#${reEsc(h)}(?![\\w\\-/])`, "g"), "");
+  }
+  t = t.replace(/\[([^\]]*)\]\(\(\(([^()\s]+)\)\)\)/g, "$1");
+  t = t.replace(/\(\(([^()\s]+)\)\)/g, (m, uid) => {
+    const r = getString(uid);
+    return r == null ? m : plain(r);
+  });
+  t = t.replace(/#\[\[([^\]]+)\]\]/g, "#$1").replace(/\[\[([^\]]+)\]\]/g, "$1");
+  t = t.replace(/\*\*|__|\^\^|~~/g, "").replace(/\{\{[^}]*\}\}/g, "").trim();
+  return t.length > 160 ? t.slice(0, 157) + "…" : t;
+}
+
+function minutesIn(s) {
+  let total = 0;
+  for (const m of String(s || "").matchAll(ELAPSED_RE)) total += Number(m[1] || 0) * 60 + Number(m[2]);
+  return total;
+}
+const fmtMin = (m) => (m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${m % 60 ? pad(m % 60) : ""}`);
+
+/* Time block labels: "9:00-11:00 Deep work" -> {start:540, end:660, name:"Deep work"} */
+function parseBlock(label) {
+  const m = String(label || "").match(TIME_RE);
+  if (!m) return { start: null, end: null, name: plain(label) || label };
+  return { start: +m[1] * 60 + +m[2], end: +m[3] * 60 + +m[4], name: plain(String(label).replace(TIME_RE, "")) };
+}
+/* Time-block colors, remembered by block name ("Deep work" is always the same color). */
+const BLOCK_COLORS = ["blue", "teal", "green", "amber", "coral", "rose", "violet", "slate"];
+function colorMap() {
+  const m = setting("blockColors", null);
+  if (m && typeof m === "object") return m;
+  try {
+    return m ? JSON.parse(m) : {};
+  } catch (e) {
+    return {};
+  }
+}
+const colorKey = (name) => String(name || "").trim().toLowerCase();
+const colorFor = (name) => colorMap()[colorKey(name)] || null;
+function setColorFor(name, color) {
+  const m = { ...colorMap() };
+  if (color) m[colorKey(name)] = color;
+  else delete m[colorKey(name)];
+  extAPI.settings.set("blockColors", m);
+}
+const colorCls = (name) => (colorFor(name) ? `rp-c-${colorFor(name)}` : "");
+
+const blockLabel = (start, end, name) => (start == null ? name : `${hm(start)}-${hm(end)} ${name}`.trim());
+
+/* -------------------------------------------------------------------- data */
+
+/* Attribute child blocks (Better Tasks) of open TODOs: { taskUid: { uid, value } } */
+function attrRows(attrName) {
+  return q(
+    `[:find ?tuid ?cuid ?cs :in $ ?an :where [?todo :node/title "TODO"] [?b :block/refs ?todo] [?b :block/uid ?tuid]
+      [?a :node/title ?an] [?b :block/children ?c] [?c :block/refs ?a] [?c :block/uid ?cuid] [?c :block/string ?cs]]`,
+    attrName
+  );
+}
+function attrMap(which) {
+  const out = {};
+  for (const [t, c, s] of attrNamesFor(which).flatMap((n) => attrRows(n))) {
+    const i = s.indexOf("::");
+    if (i < 0) continue;
+    out[t] = { uid: c, value: s.slice(i + 2).trim() };
+  }
+  return out;
+}
+const linkOf = (v) => {
+  const m = String(v || "").match(/\[\[([^\]]+)\]\]/);
+  return m ? m[1] : String(v || "").replace(/^#/, "").trim();
+};
+
+function getTasks() {
+  const rows = q(`[:find ?uid ?s ?pt ?ct
+    :where [?todo :node/title "TODO"] [?b :block/refs ?todo] [?b :block/string ?s]
+           [?b :block/uid ?uid] [?b :block/page ?p] [?p :node/title ?pt]
+           [(get-else $ ?b :create/time 0) ?ct]]`);
+  const due = attrMap("due");
+  const gtd = attrMap("gtd");
+  const proj = attrMap("project");
+  const start = attrMap("start");
+  const projPage = projectsTitle();
+  return rows
+    .filter((r) => TODO_RE.test(r[1]) && r[2] !== projPage) // checkboxes on the projects page are projects and milestones
+    .map(([uid, s, page, created]) => {
+      const dm = [...s.matchAll(new RegExp(DUE_RE.source, "gi"))].find((m) => titleToDate(m[1]));
+      return {
+        uid,
+        raw: s,
+        text: plain(s),
+        page,
+        created,
+        due: due[uid] ? titleToDate(linkOf(due[uid].value)) : dm ? titleToDate(dm[1]) : null,
+        someday: /#someday\b/i.test(s) || (gtd[uid] && /someday/i.test(gtd[uid].value)),
+        project: proj[uid] ? linkOf(proj[uid].value) : null,
+        start: start[uid] ? titleToDate(linkOf(start[uid].value)) : null,
+        attrs: { due: due[uid], gtd: gtd[uid], project: proj[uid], start: start[uid] },
+      };
+    });
+}
+
+/* All day plans: { "2026-12-02": { date, planUid, sections:[{uid,label,order,start,end,name,entries}] } } */
+function getDayPlans() {
+  const plans = {};
+  const planRows = q(
+    `[:find ?puid ?pt :in $ ?s :where [?plan :block/string ?s]
+      [?plan :block/uid ?puid] [?plan :block/page ?pg] [?pg :node/title ?pt]]`,
+    dayPlanLabel()
+  );
+  const byUid = {};
+  for (const [planUid, pt] of planRows) {
+    const date = titleToDate(pt);
+    if (!date) continue;
+    plans[ymd(date)] = byUid[planUid] = { date, planUid, sections: [] };
+  }
+  const ids = Object.keys(byUid);
+  if (!ids.length) return plans;
+  const secRows = q(
+    `[:find ?puid ?suid ?ss ?so :in $ [?puid ...] :where [?plan :block/uid ?puid] [?plan :block/children ?sec] [?sec :block/uid ?suid]
+      [?sec :block/string ?ss] [?sec :block/order ?so]]`,
+    ids
+  );
+  const secs = {};
+  for (const [puid, suid, ss, so] of secRows) {
+    const p = byUid[puid];
+    if (!p) continue;
+    const sec = { uid: suid, label: ss, order: so, entries: [], ...parseBlock(ss) };
+    p.sections.push(sec);
+    secs[suid] = { sec, plan: p };
+  }
+  const entRows = q(
+    `[:find ?suid ?ruid ?rs ?ro :in $ [?puid ...] :where [?plan :block/uid ?puid]
+      [?plan :block/children ?sec] [?sec :block/uid ?suid] [?sec :block/children ?r]
+      [?r :block/uid ?ruid] [?r :block/string ?rs] [?r :block/order ?ro]]`,
+    ids
+  );
+  const entries = {};
+  for (const [suid, ruid, rs, ro] of entRows) {
+    const s = secs[suid];
+    if (!s) continue;
+    const m = rs.match(REF_RE);
+    const e = { uid: ruid, raw: rs, order: ro, taskUid: m ? m[1] : null, sessions: [], date: s.plan.date, section: s.sec };
+    s.sec.entries.push(e);
+    entries[ruid] = e;
+  }
+  const sesRows = q(
+    `[:find ?ruid ?cuid ?cs ?co :in $ [?puid ...] :where [?plan :block/uid ?puid]
+      [?plan :block/children ?sec] [?sec :block/children ?r] [?r :block/uid ?ruid]
+      [?r :block/children ?c] [?c :block/uid ?cuid] [?c :block/string ?cs] [?c :block/order ?co]]`,
+    ids
+  );
+  for (const [ruid, cuid, cs, co] of sesRows) if (entries[ruid]) entries[ruid].sessions.push({ uid: cuid, raw: cs, order: co });
+  for (const p of Object.values(plans)) {
+    p.sections.sort(bySectionTime);
+    for (const s of p.sections) {
+      s.entries.sort((a, b) => a.order - b.order);
+      for (const e of s.entries) {
+        e.sessions.sort((a, b) => a.order - b.order);
+        e.minutes = minutesIn(e.raw) + e.sessions.reduce((n, x) => n + minutesIn(x.raw), 0);
+        e.open = e.sessions.find((x) => OPEN_SESSION_RE.test(x.raw)) || null;
+      }
+    }
+  }
+  return plans;
+}
+/* Untimed sections first (in outline order), then timed ones by start time. */
+function bySectionTime(a, b) {
+  if (a.start == null && b.start == null) return a.order - b.order;
+  if (a.start == null) return -1;
+  if (b.start == null) return 1;
+  return a.start - b.start || a.order - b.order;
+}
+
+/* ---------------------------------------------------- year page (plans) */
+
+const yearOfKey = (key) => Number(String(key).slice(2, 6));
+function keyStart(key) {
+  return key.startsWith("m:") ? new Date(yearOfKey(key), Number(key.slice(7, 9)) - 1, 1) : parseYmd(key.slice(2));
+}
+/* Breadcrumb-friendly labels: "December", "Week 49 · Nov 29 – Dec 5". */
+function containerLabel(key) {
+  if (key.startsWith("m:")) return MONTHS[keyStart(key).getMonth()];
+  const ws = keyStart(key);
+  return `Week ${weekNum(ws)} · ${weekRange(ws)}`;
+}
+function parseContainer(label, year) {
+  const t = plain(label).trim();
+  const mi = MONTHS.indexOf(t);
+  if (mi >= 0) return `m:${year}-${pad(mi + 1)}`;
+  const w = t.match(/·\s*([A-Z][a-z]{2})\s+(\d{1,2})/);
+  if (w && MON3.includes(w[1])) return `w:${ymd(new Date(year, MON3.indexOf(w[1]), +w[2]))}`;
+  return null;
+}
+/* Months sort just before the week that holds their 1st, so the page reads like the Weeks view. */
+function sortValue(key) {
+  const s = keyStart(key);
+  return key.startsWith("m:") ? weekStartOf(s).getTime() - 1 : s.getTime();
+}
+function yearIndex(year) {
+  const pageUid = pageUidByTitle(yearTitle(year));
+  if (!pageUid) return { pageUid: null, containers: [] };
+  const containers = childrenOf(pageUid)
+    .map((c) => ({ ...c, key: parseContainer(c.string, year) }))
+    .filter((c) => c.key);
+  return { pageUid, containers };
+}
+function findContainer(key) {
+  return yearIndex(yearOfKey(key)).containers.find((c) => c.key === key) || null;
+}
+/* A month/week plan's entries: tasks as ((uid)), projects as [[Project]]. */
+function getPool(key) {
+  const c = findContainer(key);
+  if (!c) return [];
+  return childrenOf(c.uid)
+    .map(({ uid, string: raw, order }) => {
+      const m = raw.match(REF_RE);
+      if (m) return { uid, raw, order, taskUid: m[1] };
+      const p = raw.match(/^\s*#?\[\[([^\]]+)\]\]\s*$/);
+      return p ? { uid, raw, order, project: p[1] } : null;
+    })
+    .filter(Boolean);
+}
+async function ensurePool(key) {
+  const found = findContainer(key);
+  if (found) return found.uid;
+  const year = yearOfKey(key);
+  const pageUid = await ensurePage(yearTitle(year));
+  const all = childrenOf(pageUid);
+  const mine = sortValue(key);
+  // Insert after every dated container that sorts before this one.
+  let order = 0;
+  all.forEach((c, i) => {
+    const k = parseContainer(c.string, year);
+    if (k && sortValue(k) < mine) order = i + 1;
+  });
+  const uid = gen();
+  await createBlock(pageUid, containerLabel(key), order, uid);
+  return uid;
+}
+
+/* ------------------------------------------------------- schedule templates */
+
+/* [{uid, name, days:{sunday:[labels], ...}}] */
+function getTemplates() {
+  const pageUid = pageUidByTitle(templatesTitle());
+  if (!pageUid) return [];
+  return childrenOf(pageUid)
+    .filter((t) => t.string.trim())
+    .map((t) => {
+      const days = {};
+      for (const d of childrenOf(t.uid)) {
+        const key = plain(d.string).toLowerCase().replace(/[^a-z]/g, "");
+        days[key] = childrenOf(d.uid).map((b) => b.string).filter((s) => s.trim());
+      }
+      return { uid: t.uid, name: plain(t.string), days };
+    });
+}
+const defaultTemplate = () => {
+  const name = setting("defaultTemplate", "");
+  return name ? getTemplates().find((t) => t.name === name) || null : null;
+};
+function templateDay(tpl, date) {
+  if (!tpl) return null;
+  const name = WEEKDAYS[date.getDay()].toLowerCase();
+  const group = date.getDay() === 0 || date.getDay() === 6 ? "weekend" : "weekdays";
+  return tpl.days[name] || tpl.days[name.slice(0, 3)] || tpl.days[group] || tpl.days.default || null;
+}
+/* Ghost sections for a day with no plan yet: the default template, else the "Default day sections" setting. */
+function sectionsFor(date) {
+  const fromTpl = templateDay(defaultTemplate(), date);
+  if (fromTpl && fromTpl.length) return fromTpl;
+  return String(setting("defaultSections", "Anytime"))
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/* Everything in one snapshot, reused between renders until something changes:
+ * any write through the helpers above, an undo, a refresh, or typing/clicking in Roam itself. */
+let snapCache = null;
+let snapAt = 0;
+const SNAP_MAX_AGE = 60000;
+function invalidate() {
+  snapCache = null;
+}
+function snapshot() {
+  if (snapCache && Date.now() - snapAt < SNAP_MAX_AGE) return snapCache;
+  snapCache = buildSnapshot();
+  snapAt = Date.now();
+  return snapCache;
+}
+function buildSnapshot() {
+  const tasks = getTasks();
+  const taskMap = Object.fromEntries(tasks.map((t) => [t.uid, t]));
+  const plans = getDayPlans();
+  const planned = {};
+  const minutes = {};
+  let running = null;
+  for (const p of Object.values(plans))
+    for (const s of p.sections)
+      for (const e of s.entries) {
+        if (!e.taskUid) continue;
+        (planned[e.taskUid] = planned[e.taskUid] || []).push(p.date);
+        minutes[e.taskUid] = (minutes[e.taskUid] || 0) + e.minutes;
+        if (e.open) running = e;
+      }
+  return { tasks, taskMap, plans, planned, minutes, running, pools: {}, kids: taskKids() };
+}
+function pool(snap, title) {
+  return snap.pools[title] || (snap.pools[title] = getPool(title));
+}
+
+/* --------------------------------------------------------- categories/projects
+ * A task belongs to the deepest node it names directly (BT_attrProject, a #tag or [[link]] in the task).
+ * Failing that, the deepest node whose page it lives on or sits under. Otherwise: Inbox.
+ */
+
+/* Entries on the projects page: "[[PhD]] 🎓" (category), "{{[[TODO]]}} [[Writing]] #project",
+ * "{{[[TODO]]}} [[Chapter 2 draft]] #milestone due [[January 15th, 2027]]".
+ * The type tag is the source of truth; the outline level only suggests it (1 category, 2 project, 3+ milestone)
+ * and is used to tag new entries automatically. */
+const TYPE_TAG_RE = /\s*#(?:\[\[)?(category|project|milestone)(?:\]\])?(?![\w\-/])/i;
+const typeByDepth = (d) => (d === 0 ? "category" : d === 1 ? "project" : "milestone");
+const entryCore = (s) => s.replace(TODO_RE, "").replace(DONE_RE, "").replace(new RegExp(TYPE_TAG_RE.source, "gi"), "").replace(DUE_STRIP_RE, "");
+const nodeTitleOf = (s) => {
+  const c = entryCore(s);
+  const m = c.match(/#?\[\[([^\]]+)\]\]/) || c.match(/(?:^|\s)#([\w\-/]+)/);
+  return (m ? m[1] : plain(c)).trim();
+};
+
+function getTree() {
+  const title = projectsTitle();
+  const pageUid = pageUidByTitle(title);
+  if (!pageUid) return null;
+  const rows = q(
+    `[:find ?puid ?uid ?s ?o :in $ ?t :where [?p :node/title ?t] [?b :block/page ?p] [?b :block/uid ?uid]
+      [?b :block/string ?s] [?b :block/order ?o] [?par :block/children ?b] [?par :block/uid ?puid]]`,
+    title
+  );
+  const nodes = {};
+  const attrDue = {};
+  for (const [puid, uid, s, o] of rows) {
+    if (!s.trim()) continue;
+    if (isAttrLine(s)) {
+      // A due-date attribute under a project or milestone (Better Tasks style).
+      const name = s.slice(0, s.indexOf("::")).trim();
+      if (attrNamesFor("due").includes(name)) attrDue[puid] = titleToDate(linkOf(s.slice(s.indexOf("::") + 2)));
+      continue;
+    }
+    const tag = s.match(TYPE_TAG_RE);
+    const dm = [...s.matchAll(new RegExp(DUE_RE.source, "gi"))].find((m) => titleToDate(m[1]));
+    nodes[uid] = {
+      uid, parentUid: puid, raw: s, label: "", title: nodeTitleOf(s), order: o, children: [], tasks: [], depth: 0,
+      tag: tag ? tag[1].toLowerCase() : null,
+      done: DONE_RE.test(s),
+      checkable: TODO_RE.test(s) || DONE_RE.test(s),
+      due: dm ? titleToDate(dm[1]) : null,
+    };
+  }
+  for (const [u, d] of Object.entries(attrDue)) if (nodes[u] && d && !nodes[u].due) nodes[u].due = d;
+  const roots = [];
+  for (const n of Object.values(nodes)) {
+    const p = nodes[n.parentUid];
+    if (p) p.children.push(n);
+    else if (n.parentUid === pageUid) roots.push(n);
+  }
+  const sortRec = (list, depth, parent) => {
+    list.sort((a, b) => a.order - b.order);
+    for (const n of list) {
+      n.depth = depth;
+      n.parent = parent;
+      sortRec(n.children, depth + 1, n);
+    }
+  };
+  // The explanation block at the top (a quote, "> …") and everything under it isn't part of the outline.
+  const drop = (n) => {
+    delete nodes[n.uid];
+    n.children.forEach(drop);
+  };
+  for (const r of roots.filter((n) => n.raw.trim().startsWith(">"))) {
+    drop(r);
+    roots.splice(roots.indexOf(r), 1);
+  }
+  sortRec(roots, 0, null);
+  hierTitles = Object.values(nodes).map((n) => n.title);
+  for (const n of Object.values(nodes)) {
+    n.label = entryCore(n.raw).replace(/#?\[\[([^\]]+)\]\]/g, "$1").replace(/\*\*|__/g, "").trim();
+    n.type = n.tag || typeByDepth(n.depth);
+  }
+  const byTitle = {};
+  for (const n of Object.values(nodes)) (byTitle[n.title.toLowerCase()] = byTitle[n.title.toLowerCase()] || []).push(n);
+  return { pageUid, roots, nodes, byTitle };
+}
+
+const HEADER_TITLE = "> **How this page works** (Block & Conquer)";
+const HEADER_LINES = [
+  "Top-level blocks are **categories**, such as `[[PhD]]` or `[[Home stuff]]`.",
+  "Blocks nested under a category are **projects** (`#project`). Blocks nested under a project are **milestones** (`#milestone`).",
+  "New entries are tagged automatically by their level. The tag is what counts, so change it to override (e.g. make a top-level entry `#project`).",
+  "Projects and milestones have a checkbox. Check one off to mark it done and hide it from the planner. Add `due [[January 15th, 2027]]` for a due date.",
+  "A task belongs to a project when it tags or links the project's page (`#[[Writing]]`), or is written on or under that page.",
+];
+/* Put the explanation block at the top of the projects page if it isn't there. */
+async function ensureProjectsHeader() {
+  const pageUid = pageUidByTitle(projectsTitle());
+  if (!pageUid) return;
+  if (childrenOf(pageUid).some((c) => c.string.trim().startsWith(">"))) return;
+  const h = gen();
+  await api().data.block.create({ location: { "parent-uid": pageUid, order: 0 }, block: { uid: h, string: HEADER_TITLE, open: false } });
+  for (let i = 0; i < HEADER_LINES.length; i++) await api().data.block.create({ location: { "parent-uid": h, order: i }, block: { string: HEADER_LINES[i] } });
+}
+
+/* Tag untagged projects and milestones (levels 2 and 3+) and give them a checkbox. Categories stay as written. */
+async function ensureTypeTags() {
+  await ensureProjectsHeader();
+  const tree = getTree();
+  if (!tree) return;
+  for (const n of Object.values(tree.nodes)) {
+    if (n.tag || n.depth === 0) continue;
+    let s = n.raw;
+    if (!n.checkable) s = `{{[[TODO]]}} ${s}`;
+    await api().data.block.update({ block: { uid: n.uid, string: `${s} #${typeByDepth(n.depth)}` } });
+  }
+}
+
+function getTaskContexts() {
+  const direct = {};
+  const around = {};
+  const put = (map, u, t) => (map[u] = map[u] || new Set()).add(String(t).toLowerCase());
+  q(`[:find ?uid ?t :where [?todo :node/title "TODO"] [?b :block/refs ?todo] [?b :block/uid ?uid]
+      [?b :block/refs ?r] [?r :node/title ?t]]`).forEach(([u, t]) => put(direct, u, t));
+  q(`[:find ?uid ?t :where [?todo :node/title "TODO"] [?b :block/refs ?todo] [?b :block/uid ?uid]
+      [?b :block/parents ?a] [?a :block/refs ?r] [?r :node/title ?t]]`).forEach(([u, t]) => put(around, u, t));
+  return { direct, around };
+}
+
+function organize(snap) {
+  if (snap.org) return snap.org;
+  const tree = getTree();
+  const org = { tree, inbox: [], someday: [], triage: [], nodeOf: {} };
+  const ctx = tree ? getTaskContexts() : { direct: {}, around: {} };
+  const deepest = (titles) => {
+    let best = null;
+    for (const t of titles || []) for (const n of tree.byTitle[t] || []) if (!best || n.depth > best.depth) best = n;
+    return best;
+  };
+  const staleCut = Date.now() - staleDays() * DAY_MS;
+  for (const task of snap.tasks) {
+    task.text = plain(task.raw);
+    if (task.someday) {
+      org.someday.push(task);
+      continue;
+    }
+    let node = null;
+    if (tree) {
+      if (task.project) node = deepest([task.project.toLowerCase()]);
+      if (!node) node = deepest(ctx.direct[task.uid]);
+      if (!node) {
+        const around = new Set(ctx.around[task.uid] || []);
+        around.add(task.page.toLowerCase());
+        node = deepest(around);
+      }
+    }
+    if (node) {
+      node.tasks.push(task);
+      org.nodeOf[task.uid] = node;
+    } else if (task.created && task.created < staleCut && !task.due && !(snap.planned[task.uid] || []).length) org.triage.push(task);
+    else org.inbox.push(task);
+  }
+  const byDueNew = (a, b) => (a.due && b.due ? a.due - b.due : a.due ? -1 : b.due ? 1 : b.created - a.created);
+  const count = (n) => {
+    n.tasks.sort(byDueNew);
+    n.count = n.tasks.length + n.children.reduce((k, c) => k + count(c), 0);
+    return n.count;
+  };
+  if (tree) tree.roots.forEach(count);
+  [org.inbox, org.someday, org.triage].forEach((l) => l.sort(byDueNew));
+  snap.org = org;
+  return org;
+}
+/* All open tasks of a node and its descendants. */
+function nodeTasks(n) {
+  return [...n.tasks, ...n.children.flatMap(nodeTasks)];
+}
+function nodeByTitle(org, title) {
+  return org.tree && title ? (org.tree.byTitle[String(title).toLowerCase()] || [])[0] || null : null;
+}
+
+async function seedProjects() {
+  const uid = await ensurePage(projectsTitle());
+  const P = (t) => `{{[[TODO]]}} [[${t}]] #project`;
+  const tree = [
+    ["[[PhD]] 🎓", [P("Dates to track"), P("Data processing"), P("Writing")]],
+    ["[[Life]]", []],
+    ["[[Job Search]] 🕵️", []],
+    ["[[Home stuff]]", []],
+    ["[[Personal Development]] 🌴", []],
+    ["[[Consulting]]", []],
+  ];
+  for (let i = 0; i < tree.length; i++) {
+    const c = gen();
+    await createBlock(uid, tree[i][0], i, c);
+    for (let j = 0; j < tree[i][1].length; j++) await createBlock(c, tree[i][1][j], j);
+  }
+}
+
+/* ------------------------------------------------------------- attributes */
+/* Due date, Someday, project and start are written one of three ways:
+ *  - Better Tasks installed: through its bt_modify tool (dates as ISO; it formats them its own way).
+ *  - "Better Tasks user?" = Yes but it isn't installed: as child blocks in its format (BT_attrDue:: [[date]]).
+ *  - Otherwise: inline on the task: due [[date]], #someday, #[[Project]] (start isn't written).
+ * Both formats are always read, so switching never hides anything. */
+
+async function setChildAttr(taskUid, which, value) {
+  const rows = attrNamesFor(which).flatMap((n) => attrRows(n)).filter((r) => r[0] === taskUid);
+  if (value == null) {
+    for (const r of rows) await deleteBlock(r[1]);
+    return;
+  }
+  const str = `${attrWriteName(which)}:: ${value}`;
+  if (rows.length) {
+    if (rows[0][2] !== str) await updateBlock(rows[0][1], str);
+    for (const r of rows.slice(1)) await deleteBlock(r[1]);
+  } else await createBlock(taskUid, str, 0);
+}
+const PROJECT_TAG_RE = (t) => new RegExp(`\\s*#\\[\\[${reEsc(t)}\\]\\]` + (/^[\w\-/]+$/.test(t) ? `|\\s*#${reEsc(t)}(?![\\w\\-/])` : ""), "g");
+/* Remove inline due/someday/project marks from the task line. */
+async function stripInline(uid, which) {
+  const s = getString(uid);
+  if (s == null) return;
+  let n = s;
+  if (which === "due") n = n.replace(DUE_STRIP_RE, "");
+  if (which === "gtd") n = n.replace(SOMEDAY_RE, "");
+  if (which === "project") for (const t of hierTitles) n = n.replace(PROJECT_TAG_RE(t), "");
+  if (n !== s) await updateBlock(uid, n);
+}
+/* patch: { due?: Date|null, start?: Date|null, someday?: bool, project?: title|null } */
+async function writeTaskAttrs(uid, patch) {
+  if (useBT()) {
+    const attrs = {};
+    if ("due" in patch) attrs.due = patch.due ? ymd(patch.due) : null;
+    if ("start" in patch) attrs.start = patch.start ? ymd(patch.start) : null;
+    if ("someday" in patch) attrs.gtd = patch.someday ? "someday" : null;
+    if ("project" in patch) attrs.project = patch.project || null;
+    for (const w of ["due", "gtd", "project"]) if (w in attrs || (w === "gtd" && "someday" in patch)) await stripInline(uid, w);
+    const tool = btTool("bt_modify");
+    if (tool) {
+      try {
+        // Better Tasks writes its own blocks, so record the previous values for undo.
+        const prev = {};
+        const isoOf = (w) => {
+          const v = attrMap(w)[uid];
+          const d = v ? titleToDate(linkOf(v.value)) : null;
+          return d ? ymd(d) : null;
+        };
+        if ("due" in attrs) prev.due = isoOf("due");
+        if ("start" in attrs) prev.start = isoOf("start");
+        if ("gtd" in attrs) prev.gtd = attrMap("gtd")[uid]?.value || null;
+        if ("project" in attrs) prev.project = attrMap("project")[uid] ? linkOf(attrMap("project")[uid].value) : null;
+        const r = await tool.execute({ uid, attributes: attrs });
+        if (!r?.error) {
+          record("Better Tasks", () => tool.execute({ uid, attributes: prev }));
+          return;
+        }
+        console.warn("[block-and-conquer] bt_modify:", r.error);
+      } catch (e) {
+        console.warn("[block-and-conquer] bt_modify failed", e);
+      }
+    }
+    if ("due" in attrs) await setChildAttr(uid, "due", patch.due ? `[[${dayTitle(patch.due)}]]` : null);
+    if ("start" in attrs) await setChildAttr(uid, "start", patch.start ? `[[${dayTitle(patch.start)}]]` : null);
+    if ("gtd" in attrs) await setChildAttr(uid, "gtd", patch.someday ? "Someday" : null);
+    if ("project" in attrs) await setChildAttr(uid, "project", patch.project ? `[[${patch.project}]]` : null);
+    return;
+  }
+  // Inline mode: clear any Better Tasks-style lines for these fields, then mark the task line.
+  if ("due" in patch) await setChildAttr(uid, "due", null);
+  if ("someday" in patch) await setChildAttr(uid, "gtd", null);
+  if ("project" in patch) await setChildAttr(uid, "project", null);
+  for (const w of ["due", "gtd", "project"]) if (w in patch || (w === "gtd" && "someday" in patch)) await stripInline(uid, w);
+  let s = getString(uid);
+  if (s == null) return;
+  if (patch.due) s = `${s} due [[${dayTitle(patch.due)}]]`;
+  if (patch.someday) s = `${s} #someday`;
+  if (patch.project) s = `${s} #[[${patch.project}]]`;
+  if (s !== getString(uid)) await updateBlock(uid, s);
+}
+const setDue = (uid, date) => writeTaskAttrs(uid, { due: date || null });
+const setSomeday = (uid, on) => writeTaskAttrs(uid, { someday: !!on });
+const setProject = (uid, node) => writeTaskAttrs(uid, { project: node ? node.title : null });
+
+/* With Better Tasks, a task's start date follows its day plan: the earliest upcoming day it's planned for.
+ * Its Today widget then agrees with Block & Conquer. Start is never cleared, so a task you unplan stays available. */
+async function syncStart(taskUid) {
+  if (!useBT() || !taskUid) return;
+  const t = today();
+  const days = [];
+  for (const p of Object.values(getDayPlans())) if (p.date >= t && p.sections.some((s) => s.entries.some((e) => e.taskUid === taskUid))) days.push(p.date);
+  if (!days.length) return;
+  const first = days.sort((x, y) => x - y)[0];
+  const cur = attrMap("start")[taskUid];
+  if (cur && sameDay(titleToDate(linkOf(cur.value)), first)) return;
+  await writeTaskAttrs(taskUid, { start: first });
+}
+
+async function setDone(uid, done) {
+  const s = getString(uid);
+  if (s == null) return;
+  const n = done ? s.replace(TODO_RE, "{{[[DONE]]}} ") : s.replace(DONE_RE, "{{[[TODO]]}} ");
+  if (n !== s) await updateBlock(uid, n);
+}
+
+/* --------------------------------------------------------------- planning */
+
+async function ensureDayPlan(date, opts = {}) {
+  const key = ymd(date);
+  let plans = getDayPlans();
+  if (plans[key]) return plans[key];
+  const pageUid = await ensurePage(dayTitle(date), dayUid(date));
+  const planUid = gen();
+  await createBlock(pageUid, dayPlanLabel(), 0, planUid);
+  if (!opts.empty) {
+    const labels = sectionsFor(date);
+    for (let i = 0; i < labels.length; i++) await createBlock(planUid, labels[i], i);
+  }
+  plans = getDayPlans();
+  return plans[key];
+}
+async function ensureSection(date, label) {
+  const plan = await ensureDayPlan(date);
+  const sec = label ? plan.sections.find((s) => s.label === label) : plan.sections[0];
+  if (sec) return sec.uid;
+  const uid = gen();
+  await createBlock(plan.planUid, label || "Tasks", "last", uid);
+  return uid;
+}
+function sectionForNow(plan) {
+  const now = new Date();
+  const mins = now.getHours() * 60 + now.getMinutes();
+  return plan.sections.find((s) => s.start != null && mins >= s.start && mins < s.end) || null;
+}
+const has = (list, key, val) => list.some((e) => e[key] === val);
+
+/* Place a task or project.
+ * target: {kind:"section", date, label} | {kind:"pool", title}
+ * from:   the dragged item: {taskUid|project, entryUid, kind:"day"|"pool"|"", poolTitle, hasSessions}
+ * A task or project can sit on a month, a week and a day at the same time. */
+async function place(item, target, from) {
+  await placeInner(item, target, from);
+  if (target.kind === "section" && item.taskUid) await syncStart(item.taskUid);
+}
+async function placeInner(item, target, from) {
+  if (target.kind === "section") {
+    if (!item.taskUid) return; // projects plan into months and weeks only
+    const secUid = await ensureSection(target.date, target.label);
+    const sec = getDayPlans()[ymd(target.date)].sections.find((s) => s.uid === secUid);
+    if (from && from.entryUid && from.kind === "day" && !from.hasSessions) return moveBlock(from.entryUid, secUid);
+    if (sec && has(sec.entries, "taskUid", item.taskUid)) return;
+    if (!item.addDay) {
+      // One day at a time: reschedule the task's upcoming entry instead of adding a second day.
+      // Entries with logged time stay where they are, as a record. Option-drag adds a day instead.
+      const t = today();
+      const upcoming = Object.values(getDayPlans())
+        .filter((p) => p.date >= t)
+        .sort((x, y) => x.date - y.date)
+        .flatMap((p) => p.sections.flatMap((s) => s.entries))
+        .filter((e) => e.taskUid === item.taskUid && !e.sessions.length);
+      if (upcoming.length) return moveBlock(upcoming[0].uid, secUid);
+    }
+    await createBlock(secUid, `((${item.taskUid}))`);
+  } else if (target.kind === "pool") {
+    const pageUid = await ensurePool(target.title);
+    const entries = getPool(target.title);
+    const dup = item.taskUid ? has(entries, "taskUid", item.taskUid) : has(entries, "project", item.project);
+    if (!dup) await createBlock(pageUid, item.taskUid ? `((${item.taskUid}))` : `[[${item.project}]]`);
+    if (from && from.entryUid && from.kind === "day" && !from.hasSessions) return deleteBlock(from.entryUid);
+  }
+  // Planning down a level (month -> week -> day) keeps the item where it was.
+  // Dragging sideways (one week to another, one month to another) moves it.
+  if (from && from.entryUid && from.kind === "pool" && target.kind === "pool" && from.poolTitle !== target.title && isMonthPool(from.poolTitle) === isMonthPool(target.title))
+    await deleteBlock(from.entryUid);
+}
+async function planForDay(taskUid, date) {
+  const plan = await ensureDayPlan(date);
+  const sec = (sameDay(date, today()) && sectionForNow(plan)) || plan.sections[0];
+  await place({ taskUid }, { kind: "section", date, label: sec ? sec.label : null });
+}
+/* Keys used to tell whether something is already planned: a task uid, or "p:" + project title. */
+const itemKey = (e) => (e.taskUid ? e.taskUid : `p:${String(e.project).toLowerCase()}`);
+function poolKeys(snap, titles) {
+  const s = new Set();
+  for (const t of titles) for (const e of pool(snap, t)) s.add(itemKey(e));
+  return s;
+}
+function weekTitlesOfMonth(first) {
+  const last = new Date(first.getFullYear(), first.getMonth() + 1, 0);
+  const out = [];
+  for (let ws = weekStartOf(first); ws <= last; ws = addDays(ws, 7)) out.push(weekTitle(ws));
+  return out;
+}
+/* Scheduled into a day from today on. */
+function dayScheduled(snap, uid) {
+  const t = today();
+  return (snap.planned[uid] || []).some((d) => d >= t);
+}
+
+/* ------------------------------------------------------- namespace rename */
+
+/* If the namespace setting changed, offer to rename existing pages. Earlier versions used "Planner". */
+function pendingRename() {
+  const from = setting("appliedPrefix", "Planner");
+  const to = prefix();
+  if (from === to) return null;
+  let pages = [];
+  try {
+    pages = q(`[:find ?t ?u :in $ ?pre :where [?p :node/title ?t] [?p :block/uid ?u] [(clojure.string/starts-with? ?t ?pre)]]`, `${from}/`);
+  } catch (e) {}
+  if (!pages.length) {
+    extAPI.settings.set("appliedPrefix", to);
+    return null;
+  }
+  return { from, to, pages };
+}
+async function applyRename(r) {
+  for (const [title, uid] of r.pages) {
+    await api().data.page.update({ page: { uid, title: r.to + title.slice(r.from.length) } });
+    record("rename", () => api().data.page.update({ page: { uid, title } }));
+  }
+  extAPI.settings.set("appliedPrefix", r.to);
+}
+
+/* ---------------------------------------------------------- task context */
+
+/* Ancestors of a block, nearest first: [{uid, string, title}] ending with the page. */
+function ancestors(uid) {
+  const out = [];
+  let cur = uid;
+  for (let i = 0; i < 40; i++) {
+    const r = q(
+      `[:find ?pu ?ps ?pt :in $ ?u :where [?b :block/uid ?u] [?p :block/children ?b] [?p :block/uid ?pu]
+        [(get-else $ ?p :block/string "") ?ps] [(get-else $ ?p :node/title "") ?pt]]`,
+      cur
+    );
+    if (!r.length) break;
+    const [pu, ps, pt] = r[0];
+    out.push({ uid: pu, string: ps, title: pt });
+    if (pt) break;
+    cur = pu;
+  }
+  return out;
+}
+/* Child blocks that are notes or subtasks, leaving out attribute lines (BT_attr…::) and timer logs. */
+const isAttrLine = (s) => /^[^\s:`]+::/.test(s);
+const isTimerLog = (s) => /^`\d{1,2}:\d{2}`/.test(s);
+function taskKids() {
+  const out = {};
+  const rows = q(`[:find ?tuid ?cuid ?cs :where [?todo :node/title "TODO"] [?b :block/refs ?todo] [?b :block/uid ?tuid]
+      [?b :block/children ?c] [?c :block/uid ?cuid] [?c :block/string ?cs]]`);
+  for (const [t, , s] of rows) {
+    if (isAttrLine(s) || isTimerLog(s)) continue;
+    const k = (out[t] = out[t] || { notes: 0, subs: 0, done: 0 });
+    if (TODO_RE.test(s)) k.subs++;
+    else if (DONE_RE.test(s)) {
+      k.subs++;
+      k.done++;
+    } else k.notes++;
+  }
+  return out;
+}
+/* Open in Roam's right sidebar, and keep the planner open beside it. */
+function openInSidebar(uid, isPage) {
+  api().ui.rightSidebar.addWindow({ window: { type: isPage ? "outline" : "block", "block-uid": uid } });
+  try {
+    api().ui.rightSidebar.open();
+  } catch (e) {}
+  setTimeout(fitBesideSidebar, 150);
+  setTimeout(fitBesideSidebar, 600);
+}
+function fitBesideSidebar() {
+  const root = document.getElementById(PANEL_ID);
+  if (!root) return;
+  const sb = document.getElementById("right-sidebar");
+  const w = sb ? sb.getBoundingClientRect().width : 0;
+  root.style.right = w > 40 ? `${Math.round(w)}px` : "0px";
+  root.classList.toggle("rp-beside", w > 40);
+}
+
+/* ------------------------------------------------------ time-block editing */
+
+/* Keep a day's blocks in outline order that matches time order. */
+async function reorderSections(date) {
+  const plan = getDayPlans()[ymd(date)];
+  if (!plan) return;
+  const want = [...plan.sections].sort(bySectionTime);
+  const have = [...plan.sections].sort((a, b) => a.order - b.order);
+  if (want.every((s, i) => s.uid === have[i].uid)) return;
+  for (let i = 0; i < want.length; i++) await moveBlock(want[i].uid, plan.planUid, i);
+}
+async function createTimeBlock(date, start, end, name) {
+  const plan = await ensureDayPlan(date, { empty: true });
+  await createBlock(plan.planUid, blockLabel(start, end, name || "Block"));
+  await reorderSections(date);
+}
+async function updateTimeBlock(uid, fromDate, toDate, start, end, name) {
+  await updateBlock(uid, blockLabel(start, end, name));
+  if (!sameDay(fromDate, toDate)) {
+    const plan = await ensureDayPlan(toDate, { empty: true });
+    await moveBlock(uid, plan.planUid);
+  }
+  await reorderSections(toDate);
+}
+
+async function ensureTemplatesPage() {
+  return ensurePage(templatesTitle());
+}
+/* Save the week as a template (overwrites one with the same name). */
+async function saveTemplate(name, ws, snap) {
+  const pageUid = await ensureTemplatesPage();
+  const existing = getTemplates().find((t) => t.name === name);
+  if (existing) await deleteBlock(existing.uid);
+  const tUid = gen();
+  await createBlock(pageUid, name, "last", tUid);
+  for (let i = 0; i < 7; i++) {
+    const d = addDays(ws, i);
+    const labels = (snap.plans[ymd(d)]?.sections || []).map((s) => s.label);
+    if (!labels.length) continue;
+    const dUid = gen();
+    await createBlock(tUid, WEEKDAYS[d.getDay()], "last", dUid);
+    for (const l of labels) await createBlock(dUid, l);
+  }
+}
+/* Load a template into a week. "replace" removes the week's blocks that hold no tasks first. */
+async function loadTemplate(tpl, ws, mode) {
+  for (let i = 0; i < 7; i++) {
+    const d = addDays(ws, i);
+    const labels = templateDay(tpl, d) || [];
+    const plan = await ensureDayPlan(d, { empty: true });
+    if (mode === "replace") for (const s of plan.sections) if (!s.entries.length) await deleteBlock(s.uid);
+    const now = getDayPlans()[ymd(d)];
+    for (const l of labels) if (!now.sections.some((s) => s.label === l)) await createBlock(plan.planUid, l);
+    await reorderSections(d);
+  }
+}
+
+/* ------------------------------------------------------------------ timers */
+
+const hmOf = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const nowHM = () => hmOf(new Date());
+/* "20" or "20m" = 20 minutes ago, "1h", "1h15m", or a clock time like "9:40" (today). */
+function parseStartedAgo(s) {
+  s = String(s).trim().toLowerCase();
+  const now = new Date();
+  let m = s.match(/^(\d{1,2}):(\d{2})\s*(am|pm)?$/);
+  if (m) {
+    let h = +m[1];
+    if (m[3] === "pm" && h < 12) h += 12;
+    if (m[3] === "am" && h === 12) h = 0;
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, +m[2]);
+    return d <= now ? d : null;
+  }
+  m = s.match(/^(?:(\d+)\s*h)?\s*(?:(\d+)\s*m?(?:in)?)?$/);
+  if (!m || (!m[1] && !m[2])) return null;
+  const mins = (+m[1] || 0) * 60 + (+m[2] || 0);
+  const d = new Date(now.getTime() - mins * 60000);
+  return d.getDate() === now.getDate() ? d : new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0);
+}
+function openMinutes(session) {
+  const m = session.raw.match(OPEN_SESSION_RE);
+  if (!m) return 0;
+  const now = new Date();
+  let diff = now.getHours() * 60 + now.getMinutes() - (+m[1] * 60 + +m[2]);
+  if (diff < 0) diff += 1440;
+  return diff;
+}
+async function stopSession(session, end) {
+  const m = session.raw.match(OPEN_SESSION_RE);
+  if (!m) return;
+  const startMin = +m[1] * 60 + +m[2];
+  // Stopping "earlier" (because the next task was backdated) only works if that's after this one began.
+  if (end && end.getHours() * 60 + end.getMinutes() <= startMin) end = null;
+  const endHM = end ? hmOf(end) : nowHM();
+  const mins = end ? end.getHours() * 60 + end.getMinutes() - startMin : openMinutes(session);
+  await updateBlock(session.uid, `\`${pad(+m[1])}:${m[2]}\` - \`${endHM}\` (**${mins}'**)`);
+}
+async function startTimer(entryUid, from) {
+  const snap = snapshot();
+  if (snap.running) await stopSession(snap.running.open, from);
+  await createBlock(entryUid, `\`${from ? hmOf(from) : nowHM()}\``);
+}
+
+/* ------------------------------------------------------------------ modals */
+
+function modal(innerHtml, wire) {
+  return new Promise((resolve) => {
+    const bg = document.createElement("div");
+    bg.className = "rp-modal-bg";
+    bg.innerHTML = `<div class="rp-modal">${innerHtml}</div>`;
+    document.body.appendChild(bg);
+    const done = (v) => {
+      bg.remove();
+      resolve(v);
+    };
+    bg.addEventListener("mousedown", (e) => e.target === bg && done(undefined));
+    bg.addEventListener("keydown", (e) => e.key === "Escape" && (e.stopPropagation(), done(undefined)));
+    wire(bg, done);
+  });
+}
+/* Resolves to a Date, null (clear), or undefined (cancel). */
+function pickDate(title, allowClear) {
+  const t = today();
+  return modal(
+    `<div class="rp-modal-title">${esc(title)}</div>
+     <div class="rp-row"><button data-d="0">Today</button><button data-d="1">Tomorrow</button>
+       <button data-d="7">In a week</button>${allowClear ? `<button data-d="clear">Clear</button>` : ""}</div>
+     <div class="rp-row"><input type="date" class="rp-date" value="${ymd(t)}"><button class="rp-primary" data-d="input">Set</button></div>`,
+    (bg, done) => {
+      const input = bg.querySelector(".rp-date");
+      setTimeout(() => input.focus(), 0);
+      input.addEventListener("keydown", (e) => e.key === "Enter" && bg.querySelector('[data-d="input"]').click());
+      bg.querySelectorAll("button[data-d]").forEach((b) =>
+        b.addEventListener("click", () => {
+          const v = b.dataset.d;
+          if (v === "clear") return done(null);
+          if (v === "input") return input.value ? done(parseYmd(input.value)) : null;
+          done(addDays(t, Number(v)));
+        })
+      );
+    }
+  );
+}
+/* Change an entry on the Projects page to a category, project or milestone (by its tag; checkbox follows). */
+async function setNodeType(n, type) {
+  let s = n.raw.replace(new RegExp(TYPE_TAG_RE.source, "gi"), "").trim();
+  if (type === "category") s = s.replace(TODO_RE, "").replace(DONE_RE, "").trim();
+  else if (!TODO_RE.test(s) && !DONE_RE.test(s)) s = `{{[[TODO]]}} ${s}`;
+  // A top-level entry is a category by default, so it needs no tag.
+  if (!(type === "category" && n.depth === 0)) s = `${s} #${type}`;
+  await updateBlock(n.uid, s);
+}
+/* Plan one task for a month, a week or a day. Plans stack: a task can be on a month, a week in it and a day in that.
+ * - Same level: moves it (one month, one week, one day at a time).
+ * - More general plans that don't contain the new one are dropped (a January week drops a December month).
+ * - More specific plans stay, unless removeSpecific (the user chose "just plan it for …").
+ * Day entries with tracked time are never touched: they're a record of work done. */
+const LEVEL = { month: 0, week: 1, day: 2 };
+async function setPlan(uid, level, date, opts = {}) {
+  const t = today();
+  const curWeek = weekStartOf(t);
+  const curMonth = new Date(t.getFullYear(), t.getMonth(), 1);
+  const L = level === "none" ? -1 : LEVEL[level];
+  const dropped = [];
+  // Which month and week plans may stay.
+  const keepMonth = (key) => {
+    if (level === "none") return false;
+    if (L > 0) {
+      // General level: keep only if it contains the target.
+      if (level === "day") return key === monthTitle(date);
+      return key === monthTitle(date) || key === monthTitle(addDays(date, 6));
+    }
+    return key === monthTitle(date);
+  };
+  const keepWeek = (key) => {
+    if (level === "none") return false;
+    if (level === "day") return key === weekTitle(date);
+    if (level === "week") return key === weekTitle(date);
+    return !opts.removeSpecific; // planning a month: weeks are more specific
+  };
+  for (const y of new Set([t.getFullYear(), t.getFullYear() + 1, date ? date.getFullYear() : t.getFullYear()]))
+    for (const c of yearIndex(y).containers) {
+      const isM = c.key.startsWith("m:");
+      if (keyStart(c.key) < (isM ? curMonth : curWeek)) continue;
+      if (isM ? keepMonth(c.key) : keepWeek(c.key)) continue;
+      for (const e of getPool(c.key))
+        if (e.taskUid === uid) {
+          await deleteBlock(e.uid);
+          // A broader plan that no longer fits (not a same-level move): tell the user.
+          const lvl = isM ? 0 : 1;
+          if (L > lvl) dropped.push(isM ? MONTHS[keyStart(c.key).getMonth()] : `week ${weekNum(keyStart(c.key))}`);
+        }
+    }
+  const upcoming = Object.values(getDayPlans())
+    .filter((p) => p.date >= t)
+    .flatMap((p) => p.sections.flatMap((s) => s.entries.map((e) => ({ ...e, date: p.date }))))
+    .filter((e) => e.taskUid === uid && !(e.sessions && e.sessions.length));
+  if (level === "day") {
+    const keep = upcoming.find((e) => sameDay(e.date, date));
+    for (const e of upcoming) if (e !== keep) await deleteBlock(e.uid);
+    if (!keep) await place({ taskUid: uid }, { kind: "section", date, label: null });
+  } else if (level === "none" || opts.removeSpecific) {
+    for (const e of upcoming) await deleteBlock(e.uid);
+  }
+  if (level === "week" || level === "month") await place({ taskUid: uid }, { kind: "pool", title: level === "week" ? weekTitle(date) : monthTitle(date) });
+  if (typeof syncStart === "function") await syncStart(uid);
+  return dropped;
+}
+const planLabel = (level, d) => (level === "month" ? MONTHS[d.getMonth()] : level === "week" ? `week ${weekNum(d)} (${weekRange(d)})` : shortDate(d));
+function askGeneral(specific, target) {
+  return modal(
+    `<div class="rp-modal-title">Plan for ${esc(target)}?</div>
+     <div>This is already planned for ${esc(specific)}. Do you want to remove that and just plan it for ${esc(target)}?</div>
+     <div class="rp-row"><button data-v="">Cancel</button><span style="flex:1"></span><button data-v="both">Keep both</button><button class="rp-primary" data-v="just">Just ${esc(target)}</button></div>`,
+    (bg, done) => bg.querySelectorAll("button[data-v]").forEach((b) => b.addEventListener("click", () => done(b.dataset.v)))
+  );
+}
+
+/* ------------------------------------------------- Time Tracker categories
+ * Keeps Block & Conquer's categories, projects and milestones mirrored as plain text under the
+ * "Categories" block on [[roam/depot/time tracker]], in the same hierarchy, after anything the user put there.
+ * Mirror blocks have uids "bc-" + the Projects-page block's uid, so they're recognisable and stable
+ * (Time Tracker can match by text, page ref or block ref; renames carry over). Writes skip undo on purpose. */
+const TT_PAGE = "roam/depot/time tracker";
+const isMirror = (uid) => uid.length === 12 && uid.startsWith("bc-");
+let ttBusy = false;
+let ttAgain = false;
+let ttTimer = null;
+function scheduleTTSync(delay = 1500) {
+  clearTimeout(ttTimer);
+  ttTimer = setTimeout(syncTimeTracker, delay);
+}
+function ttCategoriesBlock() {
+  const page = pageUidByTitle(TT_PAGE);
+  if (!page) return null;
+  return childrenOf(page).find((c) => /categor/i.test(c.string) && !isMirror(c.uid)) || null;
+}
+async function syncTimeTracker() {
+  if (setting("ttMirror", true) === false) return;
+  if (ttBusy) return void (ttAgain = true);
+  ttBusy = true;
+  try {
+    const cat = ttCategoriesBlock();
+    const tree = cat && getTree();
+    if (!cat || !tree) return;
+    const W = api().data;
+    // What's there now: every mirror block under the Categories block.
+    const have = {};
+    const walk = (uid) => {
+      for (const c of childrenOf(uid)) {
+        if (isMirror(c.uid)) have[c.uid] = { ...c, parent: uid };
+        walk(c.uid);
+      }
+    };
+    walk(cat.uid);
+    const want = new Set();
+    const place = async (nodes, parentUid) => {
+      // Completed projects stay listed, so Time Tracker's stats for them keep working.
+      const open = nodes;
+      for (const n of open) {
+        const mu = `bc-${n.uid}`;
+        want.add(mu);
+        const label = n.label.trim() || n.title;
+        if (!have[mu]) {
+          await W.block.create({ location: { "parent-uid": parentUid, order: "last" }, block: { uid: mu, string: label } });
+          have[mu] = { uid: mu, string: label, parent: parentUid };
+        } else {
+          if (have[mu].string !== label) await W.block.update({ block: { uid: mu, string: label } });
+          if (have[mu].parent !== parentUid) {
+            await W.block.move({ location: { "parent-uid": parentUid, order: "last" }, block: { uid: mu } });
+            have[mu].parent = parentUid;
+          }
+        }
+      }
+      // Keep the user's own blocks first, then ours in the Projects page's order.
+      const kids = childrenOf(parentUid);
+      const ours = kids.filter((k) => isMirror(k.uid)).map((k) => k.uid);
+      const order = open.map((n) => `bc-${n.uid}`);
+      const tail = kids.slice(kids.length - ours.length).map((k) => k.uid);
+      if (ours.join() !== order.filter((u) => ours.includes(u)).join() || tail.join() !== ours.join())
+        for (const u of order) await W.block.move({ location: { "parent-uid": parentUid, order: "last" }, block: { uid: u } });
+      for (const n of open) await place(n.children, `bc-${n.uid}`);
+    };
+    await place(tree.roots, cat.uid);
+    // Gone from the Projects page: remove ours, keeping anything the user nested under it.
+    for (const u of Object.keys(have)) {
+      if (want.has(u)) continue;
+      for (const k of childrenOf(u)) if (!isMirror(k.uid)) await W.block.move({ location: { "parent-uid": cat.uid, order: "last" }, block: { uid: k.uid } });
+      await W.block.delete({ block: { uid: u } });
+    }
+  } catch (e) {
+    console.error("[block-and-conquer] time tracker sync", e);
+  } finally {
+    ttBusy = false;
+    if (ttAgain) {
+      ttAgain = false;
+      scheduleTTSync(300);
+    }
+  }
+}
+
+/* Delete a task: the block itself (with its notes and subtasks) and its entries in month, week and day plans.
+ * Day entries with tracked time keep their time logs; the entry becomes the task's text so the record still reads. */
+function taskFootprint(uid) {
+  const t = today();
+  const pools = [];
+  for (const y of new Set([t.getFullYear() - 1, t.getFullYear(), t.getFullYear() + 1]))
+    for (const c of yearIndex(y).containers) for (const e of getPool(c.key)) if (e.taskUid === uid) pools.push(e);
+  const days = Object.values(getDayPlans()).flatMap((p) => p.sections.flatMap((s) => s.entries)).filter((e) => e.taskUid === uid);
+  return { pools, days, kids: childrenOf(uid).length };
+}
+async function deleteTask(uid) {
+  const text = plain(getString(uid) || "");
+  const f = taskFootprint(uid);
+  for (const e of f.pools) await deleteBlock(e.uid);
+  for (const e of f.days) {
+    if (e.sessions && e.sessions.length) await updateBlock(e.uid, text);
+    else await deleteBlock(e.uid);
+  }
+  await deleteBlock(uid);
+}
+function confirmDeleteTask(uid) {
+  const text = plain(getString(uid) || "");
+  const f = taskFootprint(uid);
+  const bits = [];
+  if (f.kids) bits.push(`its ${f.kids} note${f.kids === 1 ? "" : "s"} and subtasks`);
+  const plans = f.pools.length + f.days.filter((e) => !(e.sessions && e.sessions.length)).length;
+  if (plans) bits.push(`${plans} plan${plans === 1 ? "" : "s"}`);
+  const tracked = f.days.some((e) => e.sessions && e.sessions.length);
+  return modal(
+    `<div class="rp-modal-title">Delete “${esc(text)}”?</div>
+     <div>This deletes the block from your graph${bits.length ? `, along with ${esc(bits.join(" and "))}` : ""}.${tracked ? " Tracked time stays on its days as a record." : ""} Undo brings it back.</div>
+     <div class="rp-row"><span style="flex:1"></span><button data-v="">Cancel</button><button class="rp-primary rp-dangerbtn" data-v="yes">Delete</button></div>`,
+    (bg, done) => bg.querySelectorAll("button[data-v]").forEach((b) => b.addEventListener("click", () => done(b.dataset.v === "yes")))
+  );
+}
+
+async function setNodeDue(n, date) {
+  let s = n.raw.replace(DUE_STRIP_RE, "");
+  const tag = s.match(TYPE_TAG_RE);
+  const due = date ? ` due [[${dayTitle(date)}]]` : "";
+  // Keep the type tag last: "[[Writing]] due [[…]] #project".
+  s = tag ? s.replace(TYPE_TAG_RE, "").trimEnd() + due + ` #${tag[1].toLowerCase()}` : s.trimEnd() + due;
+  await updateBlock(n.uid, s);
+}
+/* Everything with a due date, by day: open tasks plus open projects and milestones. */
+function dueByDay(snap) {
+  if (snap.dueByDay) return snap.dueByDay;
+  const out = {};
+  const put = (d, item) => (out[ymd(d)] = out[ymd(d)] || []).push(item);
+  for (const t of snap.tasks) if (t.due && !t.someday) put(t.due, { kind: "task", label: plain(t.raw), uid: t.uid });
+  const tree = organize(snap).tree;
+  if (tree) for (const n of Object.values(tree.nodes)) if (n.due && !n.done && n.type !== "category") put(n.due, { kind: n.type, label: n.label, uid: n.uid });
+  for (const list of Object.values(out)) list.sort((a, b) => (a.kind === "task") - (b.kind === "task"));
+  return (snap.dueByDay = out);
+}
+const showDue = () => setting("showDue", true) !== false;
+const dueTip = (list) => esc(list.map((x) => `${x.kind === "task" ? "" : x.kind === "project" ? "⚑ " : "◆ "}${x.label}`).join("\n"));
+function dueChips(list, max = 3) {
+  if (!list || !list.length) return "";
+  const shown = list.slice(0, max).map((x) => `<span class="rp-duemk rp-duemk-${x.kind}" title="Due: ${esc(x.label)}">${x.kind === "task" ? "" : x.kind === "project" ? "⚑ " : "◆ "}${esc(x.label)}</span>`);
+  if (list.length > max) shown.push(`<span class="rp-duemk rp-duemore" title="${dueTip(list.slice(max))}">+${list.length - max}</span>`);
+  return shown.join("");
+}
+
+function confirmNodeDone(n) {
+  return confirmBox(`Mark the ${n.type} “${n.label}” done? It will be hidden from the planner.`, "Mark done");
+}
+function nodeMenu(n) {
+  const types = [
+    ["category", ICON.folder, "Category"],
+    ["project", ICON.flag, "Project"],
+    ["milestone", ICON.milestone, "Milestone"],
+  ];
+  return modal(
+    `<div class="rp-modal-title">${esc(n.label)}</div>
+     <div class="rp-hint">Type</div>
+     <div class="rp-row rp-typepick">${types.map(([k, ic, l]) => `<button data-v="type:${k}" class="${n.type === k ? "rp-on" : ""}">${ic}${l}</button>`).join("")}</div>
+     ${n.type !== "category" ? `<div class="rp-hint">Due</div><div class="rp-row"><span>${n.due ? esc(shortDate(n.due)) : "No due date"}</span><button data-v="due">${n.due ? "Change…" : "Set…"}</button></div>` : ""}
+     <div class="rp-row">${n.type !== "category" ? `<button data-v="done">Mark done…</button>` : ""}<button data-v="open">Open in sidebar ↗</button><span style="flex:1"></span><button data-v="">Close</button></div>`,
+    (bg, done) => bg.querySelectorAll("button[data-v]").forEach((b) => b.addEventListener("click", () => done(b.dataset.v)))
+  );
+}
+
+/* The running timer, floating over Roam's own pages while the planner is closed. */
+const FLOAT_ID = "rp-floattimer";
+function findRunning() {
+  for (const p of Object.values(getDayPlans())) for (const s of p.sections) for (const e of s.entries) if (e.open && e.taskUid) return e;
+  return null;
+}
+function refreshFloatTimer() {
+  let el = document.getElementById(FLOAT_ID);
+  const run = document.getElementById(PANEL_ID) ? null : findRunning();
+  if (!run) return el?.remove();
+  if (!el) {
+    el = document.createElement("div");
+    el.id = FLOAT_ID;
+    el.addEventListener("click", async (ev) => {
+      if (ev.target.closest("[data-float=stop]")) {
+        const r = findRunning();
+        if (r) await act(() => stopSession(r.open), "stop timer");
+        return refreshFloatTimer();
+      }
+      openPanel("day");
+    });
+    document.body.appendChild(el);
+  }
+  el.title = "Open Block & Conquer";
+  el.innerHTML = `<span class="rp-dot"></span><span class="rp-runtext">${esc(plain(getString(run.taskUid) || ""))}</span>
+    <b>${openMinutes(run.open)}m</b><button data-float="stop">Stop</button>`;
+}
+
+function confirmBox(text, yes = "Yes") {
+  return modal(
+    `<div class="rp-modal-title">${esc(text)}</div>
+     <div class="rp-row"><button data-v="no">Cancel</button><button class="rp-primary" data-v="yes">${esc(yes)}</button></div>`,
+    (bg, done) => bg.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => done(b.dataset.v === "yes")))
+  );
+}
+function promptBox(title, placeholder, value = "") {
+  return modal(
+    `<div class="rp-modal-title">${esc(title)}</div>
+     <div class="rp-row"><input class="rp-date rp-wide" placeholder="${esc(placeholder)}" value="${esc(value)}"><button class="rp-primary" data-v="ok">OK</button></div>`,
+    (bg, done) => {
+      const input = bg.querySelector("input");
+      setTimeout(() => input.focus(), 0);
+      const ok = () => input.value.trim() && done(input.value.trim());
+      input.addEventListener("keydown", (e) => e.key === "Enter" && ok());
+      bg.querySelector("button").addEventListener("click", ok);
+    }
+  );
+}
+function pickNode(org) {
+  const rows = [];
+  const walk = (n) => {
+    rows.push(`<button class="rp-nodepick" data-uid="${esc(n.uid)}" style="padding-left:${12 + n.depth * 18}px">${ICON[n.depth ? "flag" : "folder"]}<span>${esc(n.label)}</span></button>`);
+    n.children.forEach(walk);
+  };
+  (org.tree ? org.tree.roots : []).forEach(walk);
+  return modal(
+    `<div class="rp-modal-title">Move to…</div>
+     <div class="rp-nodelist"><button class="rp-nodepick" data-uid="">${ICON.inbox}<span>Inbox (no project)</span></button>${rows.join("")}</div>`,
+    (bg, done) => bg.querySelectorAll(".rp-nodepick").forEach((b) => b.addEventListener("click", () => done(b.dataset.uid ? org.tree.nodes[b.dataset.uid] : null)))
+  );
+}
+
+/* -------------------------------------------------------------- rendering */
+
+const ICON = {
+  inbox: `<svg viewBox="0 0 24 24" class="rp-ico"><path d="M3 13h5l1.5 3h5L16 13h5M5.5 5h13L21 13v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-5z"/></svg>`,
+  folder: `<svg viewBox="0 0 24 24" class="rp-ico"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/></svg>`,
+  flag: `<svg viewBox="0 0 24 24" class="rp-ico"><path d="M5 21V4m0 0h11l-2 4 2 4H5"/></svg>`,
+  hourglass: `<svg viewBox="0 0 24 24" class="rp-ico"><path d="M6 3h12M6 21h12M7 3c0 5 10 5 10 9s-10 4-10 9M17 3c0 5-10 5-10 9s10 4 10 9"/></svg>`,
+  sweep: `<svg viewBox="0 0 24 24" class="rp-ico"><path d="M12 3v8m-6 3h12l1 7H5zM9 14l.5-3h5l.5 3"/></svg>`,
+  chev: `<svg viewBox="0 0 24 24" class="rp-chev"><path d="M9 6l6 6-6 6"/></svg>`,
+  milestone: `<svg viewBox="0 0 24 24" class="rp-ico"><path d="M12 3l7 9-7 9-7-9z"/></svg>`,
+  note: `<svg viewBox="0 0 24 24" class="rp-noteico"><path d="M5 4h10l4 4v12H5z M8 11h8 M8 15h6"/></svg>`,
+};
+const SMART = {
+  inbox: { label: "Inbox", icon: "inbox" },
+  someday: { label: "Someday", icon: "hourglass" },
+  triage: { label: "Triage", icon: "sweep" },
+};
+const GROUP_LABELS = { overdue: "Overdue", today: "Due today", soon: "Next 7 days", later: "Due later", nodue: "No due date", stale: "Triage", someday: "Someday" };
+
+function chipsFor(task, snap, skipDate, extra = "") {
+  const out = [];
+  const t = today();
+  if (task && task.due) {
+    const d = task.due;
+    const cls = d < t ? "rp-overdue" : sameDay(d, t) ? "rp-duetoday" : "";
+    out.push(`<span class="rp-chip ${cls}" title="Due">Due ${esc(shortDate(d))}</span>`);
+  }
+  if (task) {
+    const dates = (snap.planned[task.uid] || []).filter((d) => d >= t && !sameDay(d, skipDate)).sort((a, b) => a - b);
+    for (const d of dates.slice(0, 3)) out.push(`<span class="rp-chip rp-plan" title="Planned for">▸ ${esc(shortDate(d))}</span>`);
+    const m = snap.minutes[task.uid];
+    if (m) out.push(`<span class="rp-chip" title="Time tracked">⏱ ${fmtMin(m)}</span>`);
+  }
+  return out.join("") + extra;
+}
+
+/* opts: {entry, kind:"day"|"pool"|"", poolTitle, timer, compact, actions:[...], showPage, chip} */
+function card(taskUid, snap, opts = {}) {
+  const task = snap.taskMap[taskUid];
+  const raw = task ? task.raw : getString(taskUid);
+  const done = !task && raw != null && DONE_RE.test(raw);
+  const text = raw == null ? "(deleted block)" : plain(raw);
+  const e = opts.entry;
+  const btn = (a, label, title) => `<button class="rp-act" data-act="${a}" title="${esc(title)}">${label}</button>`;
+  const actionHtml = [...(opts.actions || []), ...(opts.actions && opts.actions.length ? ["context"] : [])]
+    .map(
+      (a) =>
+        ({
+          today: btn("today", "Today", "Plan for today"),
+          tomorrow: btn("tomorrow", "Tmrw", "Plan for tomorrow"),
+          day: btn("day", "Day…", "Plan for a day"),
+          week: btn("week", "Week", "Add to this week"),
+          month: btn("month", "Month", "Add to this month"),
+          due: btn("due", "Due", "Set due date"),
+          someday: task && task.someday ? btn("unsomeday", "Revive", "Back to the active list") : btn("someday", "Someday", "Move to Someday"),
+          remove: btn("remove", "×", "Remove from this plan (the task stays)"),
+          open: btn("open", "↗", "Open the task in the sidebar"),
+          context: btn("context", "Context", "See where this task was written"),
+        }[a] || "")
+    )
+    .join("") + (raw != null ? `<button class="rp-act rp-kebab" data-act="taskmenu" title="Edit and more">⋮</button>` : "");
+  let timer = "";
+  if (opts.timer && e && !done)
+    timer = e.open
+      ? `<button class="rp-timer rp-running" data-act="stop" title="Stop timer">■ ${openMinutes(e.open)}m</button>`
+      : `<button class="rp-timer" data-act="start" title="Start timer\nShift-click if you started a while ago (e.g. 20 minutes)">▶</button>`;
+  const page = opts.showPage && task ? `<span class="rp-page">${esc(task.page)}</span>` : "";
+  // Notes and subtasks under the task; click to see the task in its context.
+  const k = snap.kids && snap.kids[taskUid];
+  const ctx = k && (k.notes || k.subs)
+    ? `<button class="rp-ctxbtn" data-act="context" title="Show notes and context">${k.notes ? `${ICON.note}${k.notes > 1 ? k.notes : ""}` : ""}${k.subs ? `<span class="rp-subs">☑ ${k.done}/${k.subs}</span>` : ""}</button>`
+    : "";
+  const chips = chipsFor(task, snap, e && e.date, opts.chip || "");
+  return `<div class="rp-card ${done ? "rp-done" : ""} ${opts.compact ? "rp-compact" : ""} ${opts.dim ? "rp-dim" : ""} ${timer ? "rp-hastimer" : ""} ${opts.cls || ""}" draggable="true"
+      data-task="${esc(taskUid)}" data-entry="${esc(e ? e.uid : "")}" data-kind="${esc(opts.kind || "")}"
+      data-pool="${esc(opts.poolTitle || "")}" data-sessions="${e && e.sessions && e.sessions.length ? 1 : 0}" ${opts.attrs || ""}>
+    <input type="checkbox" class="rp-check" data-act="check" ${done ? "checked" : ""} aria-label="Done">
+    <div class="rp-main"><div class="rp-text">${esc(text)}${ctx}</div>${page || chips ? `<div class="rp-meta">${page}${chips}</div>` : ""}</div>
+    ${actionHtml ? `<div class="rp-actions">${actionHtml}</div>` : ""}${timer}
+  </div>`;
+}
+
+/* A planned project: a draggable chip that expands to its open tasks. */
+function projectCard(title, snap, opts = {}) {
+  const org = organize(snap);
+  const node = nodeByTitle(org, title);
+  const tasks = node ? nodeTasks(node) : [];
+  const key = `p:${opts.poolTitle || ""}:${title}`;
+  const open = opts.expand ?? ui.open[key];
+  const e = opts.entry;
+  const body = open
+    ? `<div class="rp-pbody">${tasks.map((t) => card(t.uid, snap, { compact: true, actions: opts.taskActions || ["open"], chip: opts.chipFor ? opts.chipFor(t) : "", dim: opts.dimTask ? opts.dimTask(t.uid) : false })).join("") || `<div class="rp-empty">No open tasks.</div>`}</div>`
+    : "";
+  return `<div class="rp-proj ${open ? "rp-open" : ""} ${opts.dim ? "rp-dim" : ""}" draggable="true" data-project="${esc(title)}" data-entry="${esc(e ? e.uid : "")}"
+      data-kind="${esc(opts.kind || "")}" data-pool="${esc(opts.poolTitle || "")}">
+    <div class="rp-phead">${opts.expand === undefined ? `<button class="rp-tog" data-toggleopen="${esc(key)}" title="Show tasks">${ICON.chev}</button>` : ""}
+      ${ICON[node ? nodeIcon(node) : "flag"]}<span class="rp-plabel">${esc(node ? node.label : title)}</span>${node ? nodeDueChip(node) : ""}<span class="rp-count">${tasks.length}</span>
+      ${e ? `<button class="rp-act rp-pact" data-act="remove" title="Remove from this plan">×</button>` : ""}</div>
+    ${body}</div>`;
+}
+
+function zone(attrs, title, inner, extra = "", cls = "") {
+  const a = Object.entries(attrs)
+    .map(([k, v]) => `data-${k}="${esc(v)}"`)
+    .join(" ");
+  return `<div class="rp-zone ${cls}" ${a}><div class="rp-zone-title"><span>${title}</span>${extra}</div>${inner || `<div class="rp-empty">Drop tasks here</div>`}</div>`;
+}
+
+/* Pool contents (tasks and projects) for month/week drop targets. */
+function poolItems(title, snap, actions, extra = {}) {
+  return pool(snap, title)
+    .filter((e) => !extra.hide || !extra.hide(e))
+    .map((e) =>
+      e.taskUid
+        ? card(e.taskUid, snap, { entry: e, kind: "pool", poolTitle: title, compact: true, actions, chip: extra.chipFor ? extra.chipFor(e.taskUid) : "" })
+        : projectCard(e.project, snap, { entry: e, kind: "pool", poolTitle: title, taskActions: extra.taskActions })
+    )
+    .join("");
+}
+
+function daySections(date, snap) {
+  const plan = snap.plans[ymd(date)];
+  if (plan) return { real: true, plan, sections: plan.sections };
+  return { real: false, plan, sections: sectionsFor(date).map((label) => ({ label, entries: [], ...parseBlock(label) })) };
+}
+function sectionZones(date, snap, compact) {
+  const { real, sections } = daySections(date, snap);
+  if (!sections.length) return `<div class="rp-empty">No time blocks yet.</div>`;
+  return sections
+    .map((s) => {
+      const inner = s.entries
+        .filter((e) => e.taskUid)
+        .map((e) =>
+          card(e.taskUid, snap, { entry: e, kind: "day", timer: !compact, compact, actions: ["tomorrow", "remove", "open"] })
+        )
+        .join("");
+      const mins = s.entries.reduce((n, e) => n + (e.minutes || 0), 0);
+      const title = s.start != null ? `<b class="rp-stime">${tmRange(s.start, s.end)}</b> <span class="rp-sname">${esc(s.name)}</span>` : `<span class="rp-sname">${esc(s.name)}</span>`;
+      const edit = !compact && real && s.uid ? `<button class="rp-act rp-secedit" data-tbedit="${esc(s.uid)}" data-date="${ymd(date)}" title="Rename, retime or delete this block">Edit</button>` : "";
+      return zone(
+        { kind: "section", date: ymd(date), label: s.label },
+        title,
+        inner,
+        `${mins ? `<span class="rp-count">⏱ ${fmtMin(mins)}</span>` : ""}${edit}`,
+        `rp-section ${real ? "" : "rp-ghostsec"} ${colorCls(s.name)}`
+      );
+    })
+    .join("");
+}
+
+/* ----------------------------------------------------------------- sidebar */
+
+function dueGroups(snap) {
+  const t = today();
+  const f = ui.filter.trim().toLowerCase();
+  let list = snap.tasks.filter((x) => !f || plain(x.raw).toLowerCase().includes(f) || x.page.toLowerCase().includes(f));
+  if (ui.unplannedOnly) list = list.filter((x) => !(snap.planned[x.uid] || []).some((d) => d >= t));
+  const someday = list.filter((x) => x.someday);
+  list = list.filter((x) => !x.someday);
+  const staleCut = Date.now() - staleDays() * DAY_MS;
+  const g = { overdue: [], today: [], soon: [], later: [], nodue: [], stale: [] };
+  for (const x of list) {
+    if (x.due) {
+      const diff = Math.round((x.due - t) / DAY_MS);
+      g[diff < 0 ? "overdue" : diff === 0 ? "today" : diff <= 7 ? "soon" : "later"].push(x);
+    } else if (x.created && x.created < staleCut && !(snap.planned[x.uid] || []).length) g.stale.push(x);
+    else g.nodue.push(x);
+  }
+  const byDue = (a, b) => a.due - b.due;
+  const byNew = (a, b) => b.created - a.created;
+  return [
+    ["overdue", g.overdue.sort(byDue)],
+    ["today", g.today],
+    ["soon", g.soon.sort(byDue)],
+    ["later", g.later.sort(byDue)],
+    ["nodue", g.nodue.sort(byNew)],
+    ["stale", g.stale.sort(byNew)],
+    ["someday", ui.showSomeday ? someday.sort(byNew) : []],
+  ];
+}
+
+function group(key, label, inner, count, extra = "") {
+  const collapsed = ui.collapsed[key];
+  return `<div class="rp-group"><div class="rp-group-title" data-collapse="${esc(key)}"><span class="rp-gchev ${collapsed ? "" : "rp-down"}">${ICON.chev}</span><span>${esc(label)}</span><span class="rp-count">${count || ""}</span>${extra}</div>
+    ${collapsed ? "" : `<div class="rp-gbody">${inner || `<div class="rp-empty">Nothing here.</div>`}</div>`}</div>`;
+}
+
+function sideDue(snap, actions, stage) {
+  return dueGroups(snap)
+    .filter(([k]) => ["overdue", "today", "soon", "later"].includes(k))
+    .map(([k, items]) => group(`due:${k}`, GROUP_LABELS[k], items.map((x) => card(x.uid, snap, { compact: true, actions, dim: stage.task(x.uid) })).join(""), items.length))
+    .join("");
+}
+
+function sideProjects(snap, actions, stage) {
+  const org = organize(snap);
+  const f = ui.filter.trim().toLowerCase();
+  const search = `<div class="rp-tools"><input class="rp-filter" placeholder="Search all tasks…" value="${esc(ui.filter)}"></div>`;
+  if (f) {
+    const hits = snap.tasks.filter((x) => !x.someday && (plain(x.raw).toLowerCase().includes(f) || x.page.toLowerCase().includes(f)));
+    return search + (hits.map((x) => card(x.uid, snap, { compact: true, actions, dim: stage.task(x.uid) })).join("") || `<div class="rp-empty">No matches.</div>`);
+  }
+  if (!org.tree) return search + `<div class="rp-empty">Set up categories in the Master list.</div>`;
+  const nodeTree = (n) => {
+    const key = `n:${n.uid}`;
+    const open = ui.open[key];
+    const inner = open ? `<div class="rp-tbody">${n.children.filter((x) => !x.done).map(nodeTree).join("")}${n.tasks.map((t) => card(t.uid, snap, { compact: true, actions, dim: stage.task(t.uid) })).join("")}</div>` : "";
+    return `<div class="rp-tnode"><div class="rp-trow rp-zone ${stage.project(n.title) ? "rp-dim" : ""}" draggable="true" data-project="${esc(n.title)}" data-kind="node" data-node="${esc(n.uid)}">
+        <button class="rp-tog ${open ? "rp-down" : ""}" data-toggleopen="${esc(key)}">${ICON.chev}</button>${ICON[nodeIcon(n)]}
+        <span class="rp-plabel">${esc(n.label)}</span>${nodeDueChip(n)}<span class="rp-count">${n.count || ""}</span></div>${inner}</div>`;
+  };
+  const inboxOpen = ui.open["s:inbox"];
+  const inbox = `<div class="rp-tnode"><div class="rp-trow rp-zone" data-kind="smart" data-smart="inbox">
+      <button class="rp-tog ${inboxOpen ? "rp-down" : ""}" data-toggleopen="s:inbox">${ICON.chev}</button>${ICON.inbox}<span class="rp-plabel">Inbox</span><span class="rp-count">${org.inbox.length || ""}</span></div>
+      ${inboxOpen ? `<div class="rp-tbody">${org.inbox.map((t) => card(t.uid, snap, { compact: true, actions, dim: stage.task(t.uid) })).join("")}</div>` : ""}</div>`;
+  return search + `<div class="rp-hintline">Drag a project, milestone or task into the plan.</div>` + inbox + org.tree.roots.filter((n) => !n.done).map(nodeTree).join("");
+}
+
+/* "Planned": everything planned for the period above this one. Items already placed at this stage are greyed. */
+function sidePlanned(snap, view, stage) {
+  if (view === "weeks") {
+    const m = ui.planMonth || new Date(ui.date.getFullYear(), ui.date.getMonth(), 1);
+    const title = monthTitle(m);
+    const inWeeks = {};
+    for (const wt of weekTitlesOfMonth(m)) {
+      const ws = keyStart(wt);
+      for (const e of pool(snap, wt)) (inWeeks[itemKey(e)] = inWeeks[itemKey(e)] || []).push(`Wk ${weekNum(ws)}`);
+    }
+    const chipFor = (k) => (inWeeks[k] ? `<span class="rp-chip rp-plan">→ ${inWeeks[k].join(", ")}</span>` : "");
+    const items = pool(snap, title);
+    const body = items
+      .map((e) =>
+        e.taskUid
+          ? card(e.taskUid, snap, { entry: e, kind: "pool", poolTitle: title, compact: true, actions: ["due", "open"], chip: chipFor(e.taskUid), dim: stage.task(e.taskUid) })
+          : projectCard(e.project, snap, { entry: e, kind: "pool", poolTitle: title, expand: true, chipFor: (t) => chipFor(t.uid), dim: stage.project(e.project), dimTask: stage.task })
+      )
+      .join("");
+    return `<div class="rp-pernav"><button class="rp-pill rp-icon rp-tiny" data-planmonth="-1">‹</button><span>Planned for <b>${MONTHS[m.getMonth()]}</b></span><button class="rp-pill rp-icon rp-tiny" data-planmonth="1">›</button></div>
+      ${zone({ kind: "pool", title }, "Month plan", body, `<span class="rp-count">${items.length || ""}</span>`, "rp-flat")}`;
+  }
+  const ws = weekStartOf(ui.date);
+  const title = weekTitle(ws);
+  const items = pool(snap, title);
+  const body = items
+    .map((e) =>
+      e.taskUid
+        ? card(e.taskUid, snap, { entry: e, kind: "pool", poolTitle: title, compact: true, actions: ["today", "tomorrow", "due", "open"], dim: stage.task(e.taskUid) })
+        : projectCard(e.project, snap, { entry: e, kind: "pool", poolTitle: title, expand: true, taskActions: ["today", "tomorrow", "open"], dim: stage.project(e.project), dimTask: stage.task })
+    )
+    .join("");
+  let out = zone({ kind: "pool", title }, `Week ${weekNum(ws)} plan`, body, `<span class="rp-count">${items.length || ""}</span>`, "rp-flat");
+  return out;
+}
+/* Tasks planned for an earlier day, not done, and not planned for today or later. */
+function leftBehind(snap) {
+  if (snap.leftBehind) return snap.leftBehind;
+  const t = today();
+  return (snap.leftBehind = snap.tasks
+    .filter((x) => {
+      const ds = snap.planned[x.uid] || [];
+      return ds.length && ds.every((dd) => dd < t);
+    })
+    .map((x) => ({ task: x, last: Math.max(...snap.planned[x.uid].map((d) => d.getTime())) }))
+    .sort((a, b) => b.last - a.last));
+}
+function sideLeftBehind(snap) {
+  const list = leftBehind(snap);
+  if (!list.length) return `<div class="rp-empty">Nothing left behind. Everything planned for earlier days is done or rescheduled.</div>`;
+  const d = ui.date;
+  const label = sameDay(d, today()) ? "today" : shortDate(d);
+  return `<div class="rp-hintline">Planned for an earlier day and not done. <button class="rp-act rp-bulk" data-bulk="carry">All → ${esc(label)}</button></div>` +
+    list.map(({ task, last }) => card(task.uid, snap, { compact: true, actions: ["today", "tomorrow", "week", "someday", "open"], chip: `<span class="rp-chip rp-lb">Was ${esc(shortDate(new Date(last)))}</span>` })).join("");
+}
+
+/* What counts as "already planned" depends on the stage you're planning:
+ * months -> on any month plan; weeks -> on any week plan; days/today -> scheduled into a day.
+ * A task scheduled into a day (today or later) is always done planning. */
+function stageFor(snap, view) {
+  const sched = (uid) => dayScheduled(snap, uid);
+  if (view === "months") {
+    const start = new Date(ui.date.getFullYear(), ui.date.getMonth() - 1, 1);
+    const set = poolKeys(snap, [...Array(12)].map((_, i) => monthTitle(new Date(start.getFullYear(), start.getMonth() + i, 1))));
+    return { task: (u) => set.has(u) || sched(u), project: (p) => set.has(`p:${String(p).toLowerCase()}`) };
+  }
+  if (view === "weeks") {
+    const d = ui.date;
+    const titles = new Set();
+    for (let ws = weekStartOf(new Date(d.getFullYear(), d.getMonth() - 1, 1)); ws <= new Date(d.getFullYear(), d.getMonth() + 4, 0); ws = addDays(ws, 7)) titles.add(weekTitle(ws));
+    if (ui.planMonth) weekTitlesOfMonth(ui.planMonth).forEach((t) => titles.add(t));
+    const set = poolKeys(snap, [...titles]);
+    return { task: (u) => set.has(u) || sched(u), project: (p) => set.has(`p:${String(p).toLowerCase()}`) };
+  }
+  const org = organize(snap);
+  return {
+    task: sched,
+    project: (p) => {
+      const n = nodeByTitle(org, p);
+      const ts = n ? nodeTasks(n) : [];
+      return ts.length > 0 && ts.every((t) => sched(t.uid));
+    },
+  };
+}
+
+function sidebar(snap, view) {
+  const tabs = view === "months" ? ["projects", "due"] : view === "day" || view === "days" ? ["planned", "left", "projects", "due"] : ["planned", "projects", "due"];
+  let tab = ui.sideTab[view] || tabs[0];
+  if (!tabs.includes(tab)) tab = tabs[0];
+  const nLeft = tabs.includes("left") ? leftBehind(snap).length : 0;
+  const names = { planned: view === "weeks" ? "This month" : "This week", left: `Left behind${nLeft ? ` <span class="rp-tabcount">${nLeft}</span>` : ""}`, projects: "Projects", due: "Due" };
+  const head = `<div class="rp-seg rp-seg-sm rp-sidetabs">${tabs.map((t) => `<button class="rp-pill ${t === tab ? "rp-on" : ""}" data-sidetab="${view}:${t}">${names[t]}</button>`).join("")}</div>`;
+  const toTarget = view === "months" ? ["month", "due", "open"] : view === "weeks" ? ["week", "due", "open"] : ["today", "tomorrow", "due", "open"];
+  const stage = stageFor(snap, view);
+  const body = tab === "planned" ? sidePlanned(snap, view, stage) : tab === "left" ? sideLeftBehind(snap) : tab === "projects" ? sideProjects(snap, toTarget, stage) : sideDue(snap, toTarget, stage);
+  return `${head}<div class="rp-scroll" data-scroll="side-${view}-${tab}">${body}</div>`;
+}
+
+/* ---------------------------------------------------------- master columns */
+
+function columnItems(org, key) {
+  if (key === null) {
+    const items = [{ key: "s:inbox", type: "smart" }];
+    if (org.tree) org.tree.roots.filter((n) => !n.done).forEach((n) => items.push({ key: `n:${n.uid}`, type: "node", node: n }));
+    items.push({ key: "s:someday", type: "smart" });
+    if (org.triage.length) items.push({ key: "s:triage", type: "smart" });
+    return items;
+  }
+  if (key.startsWith("s:")) return org[key.slice(2)].map((t) => ({ key: `t:${t.uid}`, type: "task", task: t }));
+  if (key.startsWith("n:")) {
+    const n = org.tree.nodes[key.slice(2)];
+    if (!n) return [];
+    return [...n.children.filter((c) => !c.done).map((c) => ({ key: `n:${c.uid}`, type: "node", node: c })), ...n.tasks.map((t) => ({ key: `t:${t.uid}`, type: "task", task: t }))];
+  }
+  return [];
+}
+const nodeIcon = (n) => (n.type === "category" ? "folder" : n.type === "milestone" ? "milestone" : "flag");
+function nodeDueChip(n, short) {
+  if (!n.due) return "";
+  if (short) {
+    const t0 = today();
+    const c = n.due < t0 ? "rp-overdue" : sameDay(n.due, t0) ? "rp-duetoday" : "";
+    return `<span class="rp-chip rp-ndue ${c}" title="Due ${esc(shortDate(n.due))}">${MON3[n.due.getMonth()]} ${n.due.getDate()}</span>`;
+  }
+  const t = today();
+  const cls = n.due < t ? "rp-overdue" : sameDay(n.due, t) ? "rp-duetoday" : "";
+  return `<span class="rp-chip rp-ndue ${cls}">Due ${esc(shortDate(n.due))}</span>`;
+}
+function nodeRow(item, org, selected, col) {
+  const isSmart = item.type === "smart";
+  const k = item.key.slice(2);
+  const label = isSmart ? SMART[k].label : item.node.label;
+  const icon = isSmart ? SMART[k].icon : nodeIcon(item.node);
+  const count = isSmart ? org[k].length : item.node.count;
+  const drop = isSmart ? `data-kind="smart" data-smart="${k}"` : `data-kind="node" data-node="${esc(item.node.uid)}" draggable="true" data-project="${esc(item.node.title)}"`;
+  return `<div class="rp-mitem rp-zone ${selected ? "rp-sel" : ""}" data-mkey="${esc(item.key)}" data-col="${col}" ${drop}>
+    ${!isSmart && item.node.type !== "category" ? `<input type="checkbox" class="rp-check rp-ncheck" data-act="nodedone" data-node="${esc(item.node.uid)}" title="Mark ${item.node.type} done">` : ""}
+    ${ICON[icon]}<span class="rp-mlab">${esc(label)}</span>${!isSmart ? nodeDueChip(item.node, true) : ""}<span class="rp-mcount">${count || ""}</span>${!isSmart ? `<button class="rp-nmenu" data-act="nodemenu" data-node="${esc(item.node.uid)}" title="Type, done, open">⋯</button>` : ""}${ICON.chev}</div>`;
+}
+function taskDetail(uid, snap, org) {
+  const task = snap.taskMap[uid];
+  if (!task) return `<div class="rp-empty">This task is done or gone.</div>`;
+  const path = [];
+  for (let n = org.nodeOf[uid]; n; n = n.parent) path.unshift(n.label);
+  const planned = (snap.planned[uid] || []).sort((a, b) => a - b);
+  const btn = (a, label) => `<button class="rp-pill rp-tiny" data-act="${a}">${label}</button>`;
+  return `<div class="rp-card rp-detail" data-task="${esc(uid)}" data-entry="" data-kind="" data-pool="" data-sessions="0">
+    <div class="rp-dtitle"><input type="checkbox" class="rp-check" data-act="check"><span class="rp-dtext" title="Click to edit">${esc(plain(task.raw))}</span><button class="rp-pill rp-tiny rp-dedit" data-act="edittitle" title="Edit the task's text">Edit</button></div>
+    <dl class="rp-dl">
+      <dt>Project</dt><dd>${esc(path.join(" › ") || (task.someday ? "Someday" : "Inbox"))} <button class="rp-link" data-act="move">Move…</button></dd>
+      <dt>Written on</dt><dd>${esc(task.page)}</dd>
+      <dt>Due</dt><dd>${task.due ? esc(shortDate(task.due)) : "—"} <button class="rp-link" data-act="due">${task.due ? "Change" : "Set"}</button></dd>
+      <dt>Planned</dt><dd><button class="rp-planbtn" data-act="plancal" title="Plan for a day, week or month">${esc(planSummary(planState(uid, snap)))}</button></dd>
+      ${snap.minutes[uid] ? `<dt>Tracked</dt><dd>${fmtMin(snap.minutes[uid])}</dd>` : ""}
+    </dl>
+    <div class="rp-dbtns">${btn("today", "Today")}${btn("tomorrow", "Tomorrow")}${btn("day", "Pick a day…")}${btn("week", "This week")}${btn("month", "This month")}
+      ${task.someday ? btn("unsomeday", "Out of Someday") : btn("someday", "Someday")}${btn("context", "Context")}${btn("open", "Open in sidebar ↗")}
+      <button class="rp-pill rp-tiny rp-danger" data-act="delete">Delete…</button></div>
+  </div>`;
+}
+/* Where a task is planned from today on: its day, week and month (the most specific one is what it's "planned for"). */
+function planState(uid, snap) {
+  const t = today();
+  // Day entries with tracked time are a record of work done, not a plan.
+  const days = Object.values(snap.plans)
+    .filter((p) => p.date >= t && p.sections.some((sec) => sec.entries.some((e) => e.taskUid === uid && !(e.sessions && e.sessions.length))))
+    .map((p) => p.date)
+    .sort((a, b) => a - b);
+  const weeks = [];
+  const months = [];
+  const curWeek = weekStartOf(t);
+  const curMonth = new Date(t.getFullYear(), t.getMonth(), 1);
+  for (const y of new Set([t.getFullYear(), t.getFullYear() + 1]))
+    for (const c of yearIndex(y).containers) {
+      const start = keyStart(c.key);
+      if (start < (c.key.startsWith("m:") ? curMonth : curWeek)) continue;
+      if (!pool(snap, c.key).some((e) => e.taskUid === uid)) continue;
+      (c.key.startsWith("m:") ? months : weeks).push(start);
+    }
+  weeks.sort((a, b) => a - b);
+  months.sort((a, b) => a - b);
+  return { days, weeks, months };
+}
+function planSummary(p) {
+  const parts = [...p.months.map((m) => MONTHS[m.getMonth()]), ...p.weeks.map((w) => `Week ${weekNum(w)}`), ...p.days.map((d) => shortDate(d))];
+  return parts.length ? parts.join(" · ") : "Not planned · Plan…";
+}
+/* Tiny calendar: click a day, a week number, or the month name. One click plans it and closes. */
+function planCalHtml(p, first) {
+  const t = today();
+  const dayKeys = new Set(p.days.map(ymd));
+  const wkKeys = new Set(p.weeks.map(ymd));
+  const dayWeeks = new Set(p.days.map((d) => ymd(weekStartOf(d))));
+  const mKey = (d) => `${d.getFullYear()}-${d.getMonth()}`;
+  const mon = new Set(p.months.map(mKey));
+  const monSoft = new Set([...p.days, ...p.weeks].map(mKey));
+  const last = new Date(first.getFullYear(), first.getMonth() + 1, 0);
+  let rows = "";
+  for (let ws = weekStartOf(first); ws <= last; ws = addDays(ws, 7)) {
+    let cells = "";
+    for (let i = 0; i < 7; i++) {
+      const d = addDays(ws, i);
+      const cls = [d.getMonth() !== first.getMonth() ? "rp-o" : "", sameDay(d, t) ? "rp-t" : "", dayKeys.has(ymd(d)) ? "rp-on" : "", d < t ? "rp-past" : ""].join(" ");
+      cells += `<button class="${cls}" data-v="day:${ymd(d)}" ${d < t ? "disabled" : ""} title="Plan for ${esc(shortDate(d))}">${d.getDate()}</button>`;
+    }
+    const wcls = wkKeys.has(ymd(ws)) ? "rp-on" : dayWeeks.has(ymd(ws)) ? "rp-soft" : "";
+    const wpast = addDays(ws, 6) < t;
+    rows += `<div class="rp-pcrow"><button class="rp-pcwk ${wcls}" data-v="week:${ymd(ws)}" ${wpast ? "disabled" : ""} title="Plan for week ${weekNum(ws)}">${weekNum(ws)}</button>${cells}</div>`;
+  }
+  const dow = [...Array(7)].map((_, i) => `<i>${WEEKDAYS[addDays(weekStartOf(first), i).getDay()][0]}</i>`).join("");
+  const mcls = mon.has(mKey(first)) ? "rp-on" : monSoft.has(mKey(first)) ? "rp-soft" : "";
+  return `<div class="rp-pchead"><button class="rp-pcnav" data-nav="-1" title="Previous month">‹</button>
+      <button class="rp-pcmonth ${mcls}" data-v="month:${ymd(first)}" title="Plan for ${MONTHS[first.getMonth()]}">${MONTHS[first.getMonth()]} ${first.getFullYear()}</button>
+      <button class="rp-pcnav" data-nav="1" title="Next month">›</button></div>
+    <div class="rp-pcrow rp-pcdow"><i>Wk</i>${dow}</div>${rows}`;
+}
+function planPicker(uid, snap) {
+  const task = snap.taskMap[uid];
+  const p = planState(uid, snap);
+  const t = today();
+  let first = new Date(t.getFullYear(), t.getMonth(), 1);
+  const anchor = p.days[0] || p.weeks[0] || p.months[0];
+  if (anchor && anchor > first) first = new Date(anchor.getFullYear(), anchor.getMonth(), 1);
+  return modal(
+    `<div class="rp-modal-title">Plan “${esc(task ? plain(task.raw) : "")}”</div>
+     <div class="rp-pcal">${planCalHtml(p, first)}</div>
+     <div class="rp-hint">Click a day, a week number, or the month. More specific plans add to what's there.</div>
+     <div class="rp-row">${p.days.length || p.weeks.length || p.months.length ? `<button data-v="clear">Unplan</button>` : ""}<span style="flex:1"></span><button data-v="">Cancel</button></div>`,
+    (bg, done) => {
+      const cal = bg.querySelector(".rp-pcal");
+      bg.addEventListener("click", (e) => {
+        const nav = e.target.closest("[data-nav]");
+        if (nav) {
+          first = new Date(first.getFullYear(), first.getMonth() + Number(nav.dataset.nav), 1);
+          cal.innerHTML = planCalHtml(p, first);
+          return;
+        }
+        const b = e.target.closest("button[data-v]");
+        if (b && !b.disabled) done(b.dataset.v);
+      });
+    }
+  );
+}
+function addFooter(col, key) {
+  if (ui.adding && ui.adding.col === col) {
+    const ph = { task: "New task…", project: "New project…", milestone: "New milestone…", category: "New category…" }[ui.adding.kind];
+    return `<div class="rp-mfoot"><input class="rp-madd" data-addkind="${ui.adding.kind}" data-addkey="${esc(key || "")}" placeholder="${ph} (Enter)"></div>`;
+  }
+  const keyOf = { task: "T", project: "P", milestone: "M", category: "C" };
+  const b = (kind, icon, label) =>
+    `<button class="rp-mbtn" data-addcol="${col}" data-addkind="${kind}" title="Add a ${kind} (${keyOf[kind]})">${icon === "+" ? `<span class="rp-plus">+</span>` : icon}${label}<kbd class="rp-key">${keyOf[kind]}</kbd></button>`;
+  if (key === null) return `<div class="rp-mfoot">${b("category", "+", "Category")}</div>`;
+  if (key.startsWith("n:")) {
+    const parent = organize(snapshot()).tree?.nodes[key.slice(2)];
+    const child = parent && parent.type !== "category" ? ["milestone", ICON.milestone, "Milestone"] : ["project", ICON.flag, "Project"];
+    return `<div class="rp-mfoot">${b("task", "+", "Task")}${b(child[0], child[1], child[2])}</div>`;
+  }
+  if (key === "s:inbox" || key === "s:someday") return `<div class="rp-mfoot">${b("task", "+", "Task")}</div>`;
+  return "";
+}
+
+/* ------------------------------------------------------------------- views */
+
+function viewDay(snap) {
+  const d = ui.date;
+  const t = today();
+  return `<div class="rp-cols"><div class="rp-left">${sidebar(snap, "day")}</div>
+    <div class="rp-right rp-dayright rp-scroll" data-scroll="dayright">
+      <input class="rp-add rp-addday" data-day="${ymd(d)}" placeholder="Add a task to ${esc(sameDay(d, t) ? "today" : shortDate(d))}… (Enter)">
+      ${sectionZones(d, snap, false)}
+      <button class="rp-addblock" data-tbadd="${ymd(d)}">+ Add time block</button>
+      <div class="rp-foot"><button class="rp-link" data-act-global="openplan">Open this plan in Roam</button></div>
+    </div></div>`;
+}
+
+function viewDays(snap) {
+  const ws = weekStartOf(ui.date);
+  const t = today();
+  const cols = [...Array(7)]
+    .map((_, i) => {
+      const d = addDays(ws, i);
+      const m = d.getMonth();
+      return `<div class="rp-dcol ${sameDay(d, t) ? "rp-istoday" : ""} ${(d.getFullYear() * 12 + m) % 2 ? "rp-alt" : ""}">
+        <div class="rp-dhead" data-goto="${ymd(d)}" title="Open this day">
+          <span class="rp-ddow">${WEEKDAYS[d.getDay()].slice(0, 3)}</span>${d.getDate() === 1 || i === 0 ? `<span class="rp-dmon">${MON3[m]}</span>` : ""}<span class="rp-dnum">${d.getDate()}</span></div>
+        ${showDue() && dueByDay(snap)[ymd(d)] ? `<div class="rp-ddue">${dueChips(dueByDay(snap)[ymd(d)], 3)}</div>` : ""}
+        ${sectionZones(d, snap, true)}</div>`;
+    })
+    .join("");
+  return `<div class="rp-cols"><div class="rp-left">${sidebar(snap, "days")}</div><div class="rp-right rp-days rp-scroll" data-scroll="days">${cols}</div></div>`;
+}
+
+function monthRow(first, snap) {
+  const title = monthTitle(first);
+  const inWeeks = poolKeys(snap, weekTitlesOfMonth(first));
+  const placed = pool(snap, title).filter((e) => inWeeks.has(itemKey(e))).length;
+  const isNow = monthKey(first) === monthKey(today());
+  return `<section class="rp-wrow rp-mrow ${isNow ? "rp-mnow" : ""}" data-mstart="${ymd(first)}">
+    <div class="rp-gut"><div class="rp-mbig" data-planmonthset="${ymd(first)}" title="Show this month's plan in the sidebar">${MON3[first.getMonth()]}</div><div class="rp-gsmall">${first.getFullYear()} · Month</div></div>
+    <div class="rp-box rp-zone" data-kind="pool" data-title="${esc(title)}">
+      <div class="rp-mlabel">${MONTHS[first.getMonth()]} plan</div>
+      <div class="rp-tasks">${poolItems(title, snap, ["week", "due", "remove", "open"], { hide: (e) => inWeeks.has(itemKey(e)) })}
+        ${placed ? `<div class="rp-mhidden">${placed} more already placed in weeks. See the sidebar's This month tab.</div>` : ""}
+        <input class="rp-add" data-pool="${esc(title)}" placeholder="Add a task for ${MONTHS[first.getMonth()]}…"></div>
+    </div></section>`;
+}
+function weekRow(ws, snap) {
+  const t = today();
+  const days = [...Array(7)].map((_, i) => addDays(ws, i));
+  const main = addDays(ws, 3).getMonth();
+  const current = sameDay(ws, weekStartOf(t));
+  let cells = "";
+  let strip = "";
+  let dueRow = "";
+  let anyDue = false;
+  days.forEach((d, i) => {
+    const m = d.getMonth();
+    const cls = ["rp-cell"];
+    if ((d.getFullYear() * 12 + m) % 2) cls.push("rp-alt");
+    if (addDays(d, -7).getMonth() !== m) cls.push("rp-mt");
+    if (i > 0 && addDays(d, -1).getMonth() !== m) cls.push("rp-ml");
+    if (sameDay(d, t)) cls.push("rp-today");
+    const due = showDue() ? dueByDay(snap)[ymd(d)] : null;
+    dueRow += `<div class="rp-wduecell">${due ? dueChips(due, 3) : ""}</div>`;
+    if (due) anyDue = true;
+    cells += `<div class="${cls.join(" ")}">${d.getDate() === 1 ? `<span class="rp-wmmon">${MONTHS[m]}</span>` : ""}<span class="rp-wmnum">${d.getDate()}</span></div>`;
+    strip += `<i class="${m !== main ? "rp-o" : ""}${sameDay(d, t) ? " rp-t" : ""}${due ? " rp-hasdue" : ""}" ${due ? `title="Due:\n${dueTip(due)}"` : ""}>${d.getDate()}</i>`;
+  });
+  const onDays = days.reduce((n, d) => n + (snap.plans[ymd(d)]?.sections || []).reduce((k, s) => k + s.entries.length, 0), 0);
+  const title = weekTitle(ws);
+  return `<section class="rp-wrow ${current ? "rp-current" : ""}" data-wstart="${ymd(ws)}">
+    <div class="rp-gut">
+      <div class="rp-wk"><small>Wk</small><b>${weekNum(ws)}</b></div>
+      <div class="rp-strip">${strip}</div>
+      ${current ? `<div class="rp-nowtag">This week</div>` : ""}
+      <button class="rp-pill rp-tiny" data-days="${ymd(ws)}" title="Schedule this week's tasks into days">Days →${onDays ? ` <span class="rp-count">${onDays}</span>` : ""}</button>
+    </div>
+    <div class="rp-box rp-zone" data-kind="pool" data-title="${esc(title)}">
+      <div class="rp-grid">${cells}</div>
+      ${anyDue ? `<div class="rp-wdue">${dueRow}</div>` : ""}
+      <div class="rp-tasks">${poolItems(title, snap, ["today", "due", "remove", "open"])}
+        <input class="rp-add" data-pool="${esc(title)}" placeholder="Add task"></div>
+    </div></section>`;
+}
+function viewWeeks(snap) {
+  const d = ui.date;
+  const first = new Date(d.getFullYear(), d.getMonth() - 1, 1);
+  const last = new Date(d.getFullYear(), d.getMonth() + 4, 0);
+  let rows = "";
+  for (let ws = weekStartOf(first); ws <= last; ws = addDays(ws, 7)) {
+    const fom = [...Array(7)].map((_, i) => addDays(ws, i)).find((x) => x.getDate() === 1 && x >= first);
+    if (fom) rows += monthRow(fom, snap);
+    rows += weekRow(ws, snap);
+  }
+  const dowLetters = [...Array(7)].map((_, i) => `<span>${WEEKDAYS[addDays(weekStartOf(d), i).getDay()][0]}</span>`).join("");
+  return `<div class="rp-cols"><div class="rp-left">${sidebar(snap, "weeks")}</div>
+    <div class="rp-right rp-weeks rp-scroll" data-scroll="weeks">
+      <div class="rp-dow"><div class="rp-dow-g"><div class="rp-strip rp-dowl">${dowLetters}</div></div><div class="rp-dow-plans">Plans for the week</div></div>
+      ${rows}</div></div>`;
+}
+
+function miniMonth(first, due) {
+  const t = today();
+  const ws = weekStartOf(first);
+  let cells = [...Array(7)].map((_, i) => `<i class="rp-mmh">${WEEKDAYS[addDays(ws, i).getDay()][0]}</i>`).join("");
+  const last = new Date(first.getFullYear(), first.getMonth() + 1, 0);
+  for (let d = ws; !(d > last && d.getDay() === ws.getDay()); d = addDays(d, 1))
+    {
+      const dl = due && d.getMonth() === first.getMonth() ? due[ymd(d)] : null;
+      cells += `<i class="${d.getMonth() !== first.getMonth() ? "rp-o" : ""} ${sameDay(d, t) ? "rp-t" : ""} ${dl ? "rp-hasdue" : ""}" ${dl ? `title="Due ${esc(shortDate(d))}:\n${dueTip(dl)}"` : ""}>${d.getDate()}</i>`;
+    }
+  return `<div class="rp-mini">${cells}</div>`;
+}
+/* Twelve months, starting with last month. */
+function viewMonths(snap) {
+  const t = today();
+  const start = new Date(ui.date.getFullYear(), ui.date.getMonth() - 1, 1);
+  const cards = [...Array(12)]
+    .map((_, i) => {
+      const first = new Date(start.getFullYear(), start.getMonth() + i, 1);
+      const m = first.getMonth();
+      const y = first.getFullYear();
+      const title = monthTitle(first);
+      const past = new Date(y, m + 1, 0) < t;
+      const now = monthKey(first) === monthKey(t);
+      const n = pool(snap, title).length;
+      const due = showDue() ? dueByDay(snap) : null;
+      const monthDue = due
+        ? Object.entries(due)
+            .filter(([k]) => k.slice(0, 7) === ymd(first).slice(0, 7))
+            .sort(([a], [b]) => (a < b ? -1 : 1))
+            .flatMap(([k, list]) => list.filter((x) => x.kind !== "task").map((x) => ({ ...x, d: parseYmd(k) })))
+        : [];
+      const dueLine = monthDue.length
+        ? `<div class="rp-mcdue">${monthDue.slice(0, 4).map((x) => `<span class="rp-duemk rp-duemk-${x.kind}" title="${esc(x.label)}">${x.kind === "project" ? "⚑" : "◆"} ${x.d.getDate()} · ${esc(x.label)}</span>`).join("")}${monthDue.length > 4 ? `<span class="rp-duemk rp-duemore" title="${dueTip(monthDue.slice(4))}">+${monthDue.length - 4}</span>` : ""}</div>`
+        : "";
+      return `<section class="rp-mcard rp-zone ${past ? "rp-past" : ""} ${now ? "rp-mnow" : ""} ${(y * 12 + m) % 2 ? "rp-alt" : ""}" data-kind="pool" data-title="${esc(title)}">
+        <div class="rp-mchead"><div><div class="rp-mcname">${MONTHS[m]}</div><div class="rp-gsmall">${now ? "This month" : `${y}${n ? ` · ${n} item${n === 1 ? "" : "s"}` : ""}`}</div></div>${miniMonth(first, due)}</div>${dueLine}
+        <div class="rp-mcbody">${poolItems(title, snap, ["due", "remove", "open"], { taskActions: ["open"] })}
+          <input class="rp-add" data-pool="${esc(title)}" placeholder="Add to ${MONTHS[m]}…"></div>
+      </section>`;
+    })
+    .join("");
+  return `<div class="rp-cols"><div class="rp-left">${sidebar(snap, "months")}</div><div class="rp-right rp-months rp-scroll" data-scroll="months">${cards}</div></div>`;
+}
+
+/* ---------------------------------------------------------- schedule view */
+
+const PPM = 1; // pixels per minute in the schedule grid
+function viewSchedule(snap) {
+  const ws = weekStartOf(ui.date);
+  const t = today();
+  const startMin = dayStartHour() * 60;
+  const endMin = dayEndHour() * 60;
+  const height = (endMin - startMin) * PPM;
+  const tpls = getTemplates();
+  const def = setting("defaultTemplate", "");
+  const sel = ui.sched.tpl && tpls.some((x) => x.name === ui.sched.tpl) ? ui.sched.tpl : def || (tpls[0] && tpls[0].name) || "";
+  const tbar = `<div class="rp-schbar">
+      <span class="rp-colhead rp-inline">Templates</span>
+      <select class="rp-select" data-tplselect>${tpls.length ? tpls.map((x) => `<option ${x.name === sel ? "selected" : ""}>${esc(x.name)}</option>`).join("") : `<option value="">No templates yet</option>`}</select>
+      <button class="rp-pill rp-tiny" data-tpl="replace" ${tpls.length ? "" : "disabled"} title="Replace this week's empty blocks with the template">Apply to week</button>
+      <button class="rp-pill rp-tiny" data-tpl="merge" ${tpls.length ? "" : "disabled"} title="Add the template's blocks, keep what's there">Add to week</button>
+      <button class="rp-pill rp-tiny" data-tpl="default" ${tpls.length ? "" : "disabled"}>${sel && sel === def ? "★ Default" : "Make default"}</button>
+      <span class="rp-vsep"></span>
+      <button class="rp-pill rp-tiny" data-tpl="save">Save week as template…</button>
+      <button class="rp-pill rp-tiny" data-tpl="clear" title="Remove this week's blocks that hold no tasks">Clear week</button>
+      <span class="rp-hint">Drag in the grid to add a block. Drag a block to move it, its bottom edge to resize, click to edit.</span>
+    </div>`;
+  let heads = "";
+  let untimed = "";
+  let cols = "";
+  for (let i = 0; i < 7; i++) {
+    const d = addDays(ws, i);
+    const plan = snap.plans[ymd(d)];
+    heads += `<div class="rp-shead ${sameDay(d, t) ? "rp-istoday" : ""}" data-goto="${ymd(d)}"><span class="rp-ddow">${WEEKDAYS[d.getDay()].slice(0, 3)}</span><span class="rp-dnum">${d.getDate()}</span></div>`;
+    const secs = plan ? plan.sections : [];
+    const ghosts = plan ? [] : sectionsFor(d).map((l) => parseBlock(l));
+    const dueHere = showDue() ? dueByDay(snap)[ymd(d)] : null;
+    untimed += `<div class="rp-ucell">${dueHere ? dueChips(dueHere, 3) : ""}${secs.filter((s) => s.start == null).map((s) => `<span class="rp-uchip ${colorCls(s.name)}" data-tbedit="${esc(s.uid)}" data-date="${ymd(d)}">${esc(s.name)}${s.entries.length ? ` <b>${s.entries.length}</b>` : ""}</span>`).join("")}
+      ${ghosts.filter((g) => g.start == null).map((g) => `<span class="rp-uchip rp-ghosttb">${esc(g.name)}</span>`).join("")}</div>`;
+    const block = (s, ghost) => {
+      const top = Math.max(0, (s.start - startMin) * PPM);
+      const h = Math.max(15, (Math.min(s.end, endMin) - Math.max(s.start, startMin)) * PPM);
+      const n = ghost ? 0 : s.entries.length;
+      return `<div class="rp-tb ${ghost ? "rp-ghosttb" : ""} ${h < 40 ? "rp-short" : ""} ${colorCls(s.name)}" ${ghost ? "" : `data-tb="${esc(s.uid)}" data-date="${ymd(d)}" data-start="${s.start}" data-end="${s.end}"`} style="top:${top}px;height:${h}px">
+        <div class="rp-tbtime">${tmRange(s.start, s.end)}</div><div class="rp-tbname">${esc(s.name)}</div>${n ? `<div class="rp-tbn">${n} task${n > 1 ? "s" : ""}</div>` : ""}
+        ${ghost ? "" : `<div class="rp-tbresize"></div>`}</div>`;
+    };
+    const now = new Date();
+    const nowLine = sameDay(d, t) ? `<div class="rp-nowline" style="top:${(now.getHours() * 60 + now.getMinutes() - startMin) * PPM}px"></div>` : "";
+    cols += `<div class="rp-scol ${sameDay(d, t) ? "rp-istoday" : ""}" data-scol="${ymd(d)}">${secs.filter((s) => s.start != null).map((s) => block(s, false)).join("")}${ghosts.filter((g) => g.start != null).map((g) => block(g, true)).join("")}${nowLine}</div>`;
+  }
+  let hours = "";
+  for (let h = dayStartHour(); h < dayEndHour(); h++) hours += `<div class="rp-hour" style="height:${60 * PPM}px"><span>${hourLabel(h)}</span></div>`;
+  const ghostNote = !def ? `<div class="rp-schnote">Days with no blocks show your default sections (${esc(setting("defaultSections", "Anytime"))}) in the other views. Make a template the default to use it instead.</div>` : "";
+  return `<div class="rp-single rp-sched">${tbar}${ghostNote}
+    <div class="rp-sgrid-head"><div class="rp-sgut"></div>${heads}</div>
+    <div class="rp-sgrid-head rp-untimed"><div class="rp-sgut"><span>No time</span></div>${untimed}</div>
+    <div class="rp-scroll rp-sbody" data-scroll="sched"><div class="rp-sgrid" style="height:${height}px"><div class="rp-sgut rp-hours">${hours}</div>${cols}</div></div>
+  </div>`;
+}
+
+/* Edit a time block: name, start, end, or delete. Resolves to {name,start,end} | "delete" | undefined. */
+function editBlockModal(sec) {
+  const tval = (m) => (m == null ? "" : `${pad(Math.floor(m / 60))}:${pad(m % 60)}`);
+  const n = sec.entries ? sec.entries.length : 0;
+  return modal(
+    `<div class="rp-modal-title">${sec.isNew ? "New time block" : "Time block"}</div>
+     <div class="rp-row"><input class="rp-date rp-wide" data-f="name" value="${esc(sec.name)}" placeholder="Name"></div>
+     <div class="rp-row"><input type="time" class="rp-date" data-f="start" value="${tval(sec.start)}" step="900"> to <input type="time" class="rp-date" data-f="end" value="${tval(sec.end)}" step="900"></div>
+     <div class="rp-hint" style="margin-top:6px">Leave the times empty for a block without a set time.</div>
+     <div class="rp-row rp-swatches"><span class="rp-hint">Color</span>
+       <button class="rp-swatch ${colorFor(sec.name) ? "" : "rp-on"}" data-color="" title="No color">∅</button>
+       ${BLOCK_COLORS.map((c) => `<button class="rp-swatch rp-c-${c} ${colorFor(sec.name) === c ? "rp-on" : ""}" data-color="${c}" title="${c}"></button>`).join("")}</div>
+     <div class="rp-hint">The color goes with the name, so every block called this gets it.</div>
+     <div class="rp-row">${sec.isNew ? "" : `<button data-v="delete" class="rp-danger">Delete${n ? ` (and unplan ${n} task${n > 1 ? "s" : ""})` : ""}</button>`}<span style="flex:1"></span><button data-v="cancel">Cancel</button><button class="rp-primary" data-v="save">Save</button></div>`,
+    (bg, done) => {
+      const get = (f) => bg.querySelector(`[data-f="${f}"]`).value;
+      const toMin = (v) => (v ? +v.split(":")[0] * 60 + +v.split(":")[1] : null);
+      setTimeout(() => bg.querySelector('[data-f="name"]').focus(), 0);
+      let color = colorFor(sec.name) || "";
+      bg.querySelectorAll(".rp-swatch").forEach((s) =>
+        s.addEventListener("click", () => {
+          color = s.dataset.color;
+          bg.querySelectorAll(".rp-swatch").forEach((x) => x.classList.toggle("rp-on", x === s));
+        })
+      );
+      const save = () => {
+        let start = toMin(get("start"));
+        let end = toMin(get("end"));
+        if (start != null && (end == null || end <= start)) end = start + 30;
+        if (start == null) end = null;
+        done({ name: get("name").trim() || "Block", start, end, color });
+      };
+      bg.querySelectorAll("input").forEach((i) => i.addEventListener("keydown", (e) => e.key === "Enter" && save()));
+      bg.querySelector('[data-v="save"]').addEventListener("click", save);
+      bg.querySelector('[data-v="cancel"]').addEventListener("click", () => done(undefined));
+      bg.querySelector('[data-v="delete"]')?.addEventListener("click", () => done("delete"));
+    }
+  );
+}
+
+/* ----------------------------------------------------------- master views */
+
+function viewMiller(snap) {
+  const org = organize(snap);
+  if (!org.tree)
+    return `<div class="rp-single"><div class="rp-setup"><div class="rp-modal-title">Set up categories and projects</div>
+      <p>Your categories and projects live on the Roam page <b>${esc(projectsTitle())}</b>, as an outline. Top-level blocks are categories, and the blocks nested under them are projects and subprojects. A task is filed under a project when its Better Tasks project attribute names it, when it mentions that project's page, or when it's written on or under that page.</p>
+      <p>I can start it with the categories from your Marvin setup (PhD with Dates to track, Data processing and Writing; Life; Job Search; Home stuff; Personal Development; Consulting). You can edit the page freely afterwards.</p>
+      <div class="rp-row"><button class="rp-primary" data-act-global="seedprojects">Create the page</button></div></div></div>`;
+  const keys = [null, ...ui.mpath];
+  const cols = [];
+  for (let c = 0; c < keys.length; c++) {
+    const key = keys[c];
+    if (key && key.startsWith("t:")) {
+      cols.push(`<div class="rp-mcol rp-mdetail">${taskDetail(key.slice(2), snap, org)}</div>`);
+      break;
+    }
+    const items = columnItems(org, key);
+    const sel = ui.mpath[c];
+    const head = key === null ? "Master list" : key.startsWith("s:") ? SMART[key.slice(2)].label : org.tree.nodes[key.slice(2)]?.label || "";
+    const body =
+      items
+        .map((it) =>
+          it.type === "task"
+            ? card(it.task.uid, snap, { compact: false, dim: dayScheduled(snap, it.task.uid), cls: `rp-mtask ${sel === it.key ? "rp-sel" : ""}`, attrs: `data-mkey="${esc(it.key)}" data-col="${c}"` })
+            : nodeRow(it, org, sel === it.key, c)
+        )
+        .join("") || `<div class="rp-empty">Nothing here yet.</div>`;
+    cols.push(`<div class="rp-mcol ${ui.mcol === c ? "rp-active" : ""}"><div class="rp-colhead">${esc(head)}</div>
+      <div class="rp-scroll" data-scroll="m${c}">${body}${addFooter(c, key)}</div></div>`);
+  }
+  return `<div class="rp-single">${masterTools()}<div class="rp-miller">${cols.join("")}</div></div>`;
+}
+function masterTools() {
+  const mode = `<div class="rp-seg rp-seg-sm"><button class="rp-pill ${ui.masterMode !== "due" ? "rp-on" : ""}" data-mmode="columns">Columns</button><button class="rp-pill ${ui.masterMode === "due" ? "rp-on" : ""}" data-mmode="due">By due date</button></div>`;
+  const extra =
+    ui.masterMode === "due"
+      ? `<input class="rp-filter" placeholder="Filter tasks or pages…" value="${esc(ui.filter)}">
+         <label class="rp-toggle"><input type="checkbox" data-toggle="unplannedOnly" ${ui.unplannedOnly ? "checked" : ""}> Unplanned</label>
+         <label class="rp-toggle"><input type="checkbox" data-toggle="showSomeday" ${ui.showSomeday ? "checked" : ""}> Someday</label>`
+      : `<span class="rp-hint">↑ ↓ to move, → to open, ← to go back. Drag a task onto a project to move it.</span>`;
+  return `<div class="rp-tools">${mode}${extra}<span style="flex:1"></span><button class="rp-pill rp-tiny rp-primary" data-proc="open:triage">Process Triage &amp; Inbox →</button></div>`;
+}
+const bulkBtn = (key) => (key === "stale" ? `<button class="rp-act rp-bulk" data-bulk="stale" title="Move all of these to Someday">All → Someday</button>` : "");
+function viewBoard(snap) {
+  const actions = ["today", "tomorrow", "day", "week", "month", "due", "someday", "open"];
+  const cols = dueGroups(snap)
+    .filter(([key, items]) => items.length || ["overdue", "soon", "later", "nodue"].includes(key))
+    .map(
+      ([key, items]) => `<div class="rp-bcol rp-bcol-${key}">
+        <div class="rp-bhead"><span>${esc(GROUP_LABELS[key])}</span><span class="rp-count">${items.length}</span>${bulkBtn(key)}</div>
+        <div class="rp-bbody rp-scroll" data-scroll="b-${key}">${items.map((x) => card(x.uid, snap, { actions, showPage: true, dim: dayScheduled(snap, x.uid) })).join("") || `<div class="rp-empty">Nothing here.</div>`}</div>
+      </div>`
+    )
+    .join("");
+  return `<div class="rp-single">${masterTools()}<div class="rp-board">${cols}</div></div>`;
+}
+
+/* ------------------------------------------------------------------ header */
+
+function headerTitle() {
+  const d = ui.date;
+  switch (ui.view) {
+    case "day":
+      return `${WEEKDAYS[d.getDay()]} <span>${MON3[d.getMonth()]} ${d.getDate()}</span>`;
+    case "days":
+    case "schedule": {
+      const ws = weekStartOf(d);
+      return `Week ${weekNum(ws)} <span>${weekRange(ws)}</span>`;
+    }
+    case "weeks":
+      return `${MONTHS[d.getMonth()]} <span>${d.getFullYear()}</span>`;
+    case "months": {
+      const a = new Date(d.getFullYear(), d.getMonth() - 1, 1);
+      const b = new Date(d.getFullYear(), d.getMonth() + 10, 1);
+      return `Months <span>${MON3[a.getMonth()]} ${a.getFullYear()} – ${MON3[b.getMonth()]} ${b.getFullYear()}</span>`;
+    }
+    case "process":
+      return `Process <span>${ui.proc?.source === "inbox" ? "Inbox" : "Triage"}</span>`;
+    default:
+      return `Master list <span>${ui.lastCount ?? ""}</span>`;
+  }
+}
+function headerHtml(snap) {
+  const v = ui.view;
+  const tab = (id, name) => `<button class="rp-pill ${v === id ? "rp-on" : ""}" data-view="${id}">${name}</button>`;
+  const running = snap.running
+    ? `<div class="rp-runbar"><span class="rp-dot"></span><span class="rp-runtext">${esc(plain(getString(snap.running.taskUid) || ""))}</span>
+       <b>${openMinutes(snap.running.open)}m</b><button class="rp-pill rp-tiny" data-act-global="stoprunning">Stop</button></div>`
+    : "";
+  // "This week" / "This month" / "Today" is dark only while you're looking at the current period.
+  const t0 = today();
+  const atNow =
+    v === "day" ? sameDay(ui.date, t0) : v === "days" || v === "schedule" ? sameDay(weekStartOf(ui.date), weekStartOf(t0)) : monthKey(ui.date) === monthKey(t0);
+  const nowLabel = { day: "Today", months: "This month", weeks: "This week", days: "This week", schedule: "This week" }[v];
+  const rn = ui.rename
+    ? `<div class="rp-banner">Your Block &amp; Conquer pages are under <b>${esc(ui.rename.from)}/</b>, but the namespace setting is <b>${esc(ui.rename.to)}/</b>.
+        <button class="rp-pill rp-tiny rp-primary" data-act-global="rename">Rename ${ui.rename.pages.length} page${ui.rename.pages.length === 1 ? "" : "s"}</button>
+        <button class="rp-pill rp-tiny" data-act-global="keepns">Keep ${esc(ui.rename.from)}/</button></div>`
+    : "";
+  return `${rn}<header class="rp-header">
+    <div class="rp-hrow">
+      <div class="rp-titles"><div class="rp-brand">Block &amp; Conquer</div><h1 class="rp-big" id="rp-big">${headerTitle()}</h1></div>
+      ${running}
+    </div>
+    <div class="rp-controls">
+      <div class="rp-seg rp-viewtabs">${tab("master", "Master list")}${tab("months", "Months")}${tab("weeks", "Weeks")}${tab("schedule", "Schedule")}${tab("days", "Days")}${tab("day", "Today")}</div>
+      ${v !== "master" && v !== "process" ? `<button class="rp-pill rp-icon" data-nav="-1" title="Back">‹</button><button class="rp-pill rp-icon" data-nav="1" title="Forward">›</button><button class="rp-pill ${atNow ? "rp-primary" : ""}" data-nav="0" title="${atNow ? "You're on the current period" : `Go to ${nowLabel.toLowerCase()}`}">${nowLabel}</button>` : ""}
+      ${["weeks", "months", "schedule", "days"].includes(v) ? `<button class="rp-pill ${showDue() ? "rp-dueon" : ""}" data-act-global="toggledue" title="Show due dates of tasks, projects and milestones on the calendar">◆ Due dates</button>` : ""}
+      <button class="rp-pill rp-undo" data-act-global="undo" ${undoStack.length ? "" : "disabled"} title="${undoStack.length ? `Undo ${esc(undoStack[undoStack.length - 1].label)} (⌘Z)` : "Nothing to undo"}">↶ Undo</button>
+      <button class="rp-pill rp-icon" data-act-global="refresh" title="Refresh">⟳</button>
+      <button class="rp-pill rp-icon" data-act-global="close" title="Close (Esc)">✕</button>
+    </div>
+  </header>`;
+}
+
+function trackMonth(root) {
+  const sc = root.querySelector('[data-scroll="weeks"]');
+  const big = root.querySelector("#rp-big");
+  if (!sc || !big) return;
+  const update = () => {
+    const edge = sc.getBoundingClientRect().top + 40;
+    const row = [...sc.querySelectorAll(".rp-wrow[data-wstart]")].find((r) => r.getBoundingClientRect().bottom > edge);
+    if (!row) return;
+    const mid = addDays(parseYmd(row.dataset.wstart), 3);
+    const html = `${MONTHS[mid.getMonth()]} <span>${mid.getFullYear()}</span>`;
+    if (big.innerHTML !== html) big.innerHTML = html;
+    // "This week" is dark only while the current week is in view.
+    const cur = sc.querySelector(".rp-wrow.rp-current");
+    const nowBtn = root.querySelector('[data-nav="0"]');
+    if (cur && nowBtn) {
+      const a = sc.getBoundingClientRect();
+      const r = cur.getBoundingClientRect();
+      nowBtn.classList.toggle("rp-primary", r.bottom > a.top + 40 && r.top < a.bottom);
+    }
+  };
+  sc.addEventListener("scroll", () => requestAnimationFrame(update), { passive: true });
+  update();
+}
+
+function render() {
+  const root = document.getElementById(PANEL_ID);
+  if (!root) return;
+  if (ui.editing) return; // never redraw under someone's typing; saving redraws
+
+  const scroll = {};
+  root.querySelectorAll("[data-scroll]").forEach((el) => (scroll[el.dataset.scroll] = el.scrollTop));
+  const focused = document.activeElement && root.contains(document.activeElement) && document.activeElement.classList.contains("rp-filter");
+  let snap;
+  try {
+    snap = snapshot();
+    ui.lastCount = snap.tasks.filter((x) => !x.someday).length;
+    organize(snap);
+    const views = { day: viewDay, days: viewDays, weeks: viewWeeks, months: viewMonths, schedule: viewSchedule, process: viewProcess };
+    const body = views[ui.view] ? views[ui.view](snap) : ui.masterMode === "due" ? viewBoard(snap) : viewMiller(snap);
+    if (ui.pop && !snap.taskMap[ui.pop]) ui.pop = null; // done or deleted: close the popup
+    const pop = ui.pop ? `<div class="rp-popbg"><div class="rp-pop">${taskDetail(ui.pop, snap, organize(snap))}</div></div>` : "";
+    root.querySelector(".rp-panel").innerHTML = headerHtml(snap) + `<div class="rp-body">${body}</div>` + pop;
+  } catch (e) {
+    console.error("[planner]", e);
+    root.querySelector(".rp-panel").innerHTML = `<div class="rp-empty" style="padding:30px">Block &amp; Conquer error: ${esc(e.message)}</div>`;
+    return;
+  }
+  document.getElementById(FLOAT_ID)?.remove();
+  root.querySelectorAll("[data-scroll]").forEach((el) => scroll[el.dataset.scroll] && (el.scrollTop = scroll[el.dataset.scroll]));
+  if (ui.view === "weeks") {
+    if (ui.scrollToWeek) {
+      const sc = root.querySelector('[data-scroll="weeks"]');
+      const row = sc && sc.querySelector(`.rp-wrow[data-wstart="${ui.scrollToWeek}"]`);
+      if (row) {
+        const prev = row.previousElementSibling;
+        const anchor = prev && prev.classList.contains("rp-wrow") ? prev : row;
+        sc.scrollTop = Math.max(0, anchor.offsetTop - sc.querySelector(".rp-dow").offsetHeight);
+      }
+      ui.scrollToWeek = null;
+    }
+    trackMonth(root);
+  }
+  if (ui.view === "schedule" && !scroll.sched) {
+    const sb = root.querySelector('[data-scroll="sched"]');
+    if (sb) sb.scrollTop = Math.max(0, (8 - dayStartHour()) * 60 * PPM);
+  }
+  const miller = root.querySelector(".rp-miller");
+  if (miller) miller.scrollLeft = miller.scrollWidth;
+  const madd = root.querySelector(".rp-madd");
+  if (madd) madd.focus();
+  else if (!document.activeElement || document.activeElement === document.body) root.focus({ preventScroll: true });
+  if (focused) {
+    const f = root.querySelector(".rp-filter");
+    if (f) {
+      f.focus();
+      f.setSelectionRange(f.value.length, f.value.length);
+    }
+  }
+}
+
+/* Run one user action as a single undoable step. */
+async function act(fn, label = "last change") {
+  invalidate();
+  txn = [];
+  try {
+    await fn();
+  } catch (e) {
+    console.error("[block-and-conquer]", e);
+  }
+  if (txn.length) {
+    undoStack.push({ label, ops: txn });
+    if (undoStack.length > 50) undoStack.shift();
+  }
+  txn = null;
+  invalidate();
+  render();
+  scheduleTTSync();
+}
+async function undo() {
+  const step = undoStack.pop();
+  if (!step) return;
+  for (const op of [...step.ops].reverse()) {
+    try {
+      await op.fn();
+    } catch (e) {
+      console.error("[block-and-conquer] undo", e);
+    }
+  }
+  if (step.procUid && ui.proc) ui.proc.seen.delete(step.procUid); // bring the card back in Process mode
+  invalidate();
+  render();
+  toast(`Undid: ${step.label}`);
+}
+function toast(text) {
+  const root = document.getElementById(PANEL_ID);
+  if (!root) return;
+  root.querySelector(".rp-toast")?.remove();
+  const t = document.createElement("div");
+  t.className = "rp-toast";
+  t.textContent = text;
+  root.appendChild(t);
+  setTimeout(() => t.remove(), Math.max(2500, text.length * 55));
+}
+
+/* ------------------------------------------------------------------- events */
+
+function cardInfo(el) {
+  const c = el.closest(".rp-card, .rp-proj, .rp-trow[data-project], .rp-mitem[data-project]");
+  if (!c) return null;
+  return {
+    taskUid: c.dataset.task || null,
+    project: c.dataset.task ? null : c.dataset.project || null,
+    entryUid: c.dataset.entry || null,
+    kind: c.classList.contains("rp-card") || c.classList.contains("rp-proj") ? c.dataset.kind || "" : "",
+    poolTitle: c.dataset.pool || "",
+    hasSessions: c.dataset.sessions === "1",
+  };
+}
+function zoneTarget(el) {
+  const z = el.closest(".rp-zone[data-kind]");
+  if (!z) return null;
+  const k = z.dataset.kind;
+  if (k === "node") return { kind: "node", uid: z.dataset.node };
+  if (k === "smart") return { kind: "smart", smart: z.dataset.smart };
+  if (k === "section") return { kind: "section", date: parseYmd(z.dataset.date), label: z.dataset.label };
+  if (k === "pool") return { kind: "pool", title: z.dataset.title };
+  return null;
+}
+const closestData = (t, attr) => t.closest(`[data-${attr}]`);
+
+/* Click a task's text to edit it in place (in the Master list columns, click the selected task's text, like renaming in Finder). */
+function startEdit(el, uid) {
+  const raw = getString(uid);
+  if (raw == null) return;
+  const prefix = (raw.match(/^\s*\{\{\[\[(?:TODO|DONE)\]\]\}\}\s*/) || [""])[0];
+  const before = raw.slice(prefix.length);
+  const ta = document.createElement("textarea");
+  ta.className = "rp-edit";
+  ta.value = before;
+  ta.rows = 1;
+  const card = el.closest("[draggable]");
+  if (card) card.setAttribute("draggable", "false");
+  ui.editing = true;
+  el.replaceWith(ta);
+  const size = () => {
+    ta.style.height = "auto";
+    ta.style.height = `${ta.scrollHeight}px`;
+  };
+  size();
+  ta.focus();
+  ta.setSelectionRange(ta.value.length, ta.value.length);
+  let finished = false;
+  const finish = (save) => {
+    if (finished) return;
+    finished = true;
+    ui.editing = false;
+    const v = ta.value.replace(/\s*\n+\s*/g, " ").trim();
+    // Keep keyboard focus in the planner afterwards, so Esc, ⌘Z and arrow keys keep working.
+    const refocus = () => document.getElementById(PANEL_ID)?.focus({ preventScroll: true });
+    if (save && v && v !== before.trim()) return act(() => updateBlock(uid, `${prefix || "{{[[TODO]]}} "}${v}`), "edit task").then(refocus);
+    render();
+    refocus();
+  };
+  ta.addEventListener("keydown", (ev) => {
+    ev.stopPropagation();
+    if (ev.key === "Enter" && !ev.shiftKey) {
+      ev.preventDefault();
+      finish(true);
+    } else if (ev.key === "Escape") {
+      ev.preventDefault();
+      finish(false);
+    }
+  });
+  ta.addEventListener("input", size);
+  ta.addEventListener("blur", () => finish(true));
+  for (const k of ["click", "mousedown", "dblclick", "contextmenu"]) ta.addEventListener(k, (ev) => ev.stopPropagation());
+}
+
+async function onClick(e) {
+  const t = e.target;
+  if (t.closest(".rp-modal-bg")) return;
+  if (t.classList.contains("rp-popbg")) {
+    ui.pop = null;
+    return render();
+  }
+  if (t.closest('[data-act="taskmenu"]')) {
+    e.stopPropagation();
+    const uid = t.closest("[data-task]")?.dataset.task;
+    if (uid) {
+      ui.pop = uid;
+      render();
+    }
+    return;
+  }
+  const txt = t.closest(".rp-text, .rp-dtext");
+  if (txt && !t.closest(".rp-ctxbtn, button, input, a")) {
+    const host = txt.closest("[data-task]");
+    const uid = host && host.dataset.task;
+    if (uid && (!host.classList.contains("rp-mtask") || host.classList.contains("rp-sel"))) {
+      e.stopPropagation();
+      return startEdit(txt, uid);
+    }
+  }
+  let el;
+  if ((el = closestData(t, "view"))) {
+    if (el.dataset.view === "weeks" && ui.view !== "weeks") ui.scrollToWeek = ymd(weekStartOf(ui.date));
+    ui.view = el.dataset.view;
+    ui.adding = null;
+    return render();
+  }
+  if ((el = closestData(t, "days"))) {
+    ui.date = parseYmd(el.dataset.days);
+    ui.view = "days";
+    return render();
+  }
+  if ((el = closestData(t, "nav"))) {
+    const n = Number(el.dataset.nav);
+    const v = ui.view;
+    if (n === 0) ui.date = today();
+    else if (v === "day") ui.date = addDays(ui.date, n);
+    else if (v === "days" || v === "schedule") ui.date = addDays(ui.date, 7 * n);
+    else if (v === "weeks") ui.date = new Date(ui.date.getFullYear(), ui.date.getMonth() + n, 1);
+    else if (v === "months") ui.date = new Date(ui.date.getFullYear(), ui.date.getMonth() + 3 * n, 1);
+    if (v === "weeks") {
+      ui.scrollToWeek = ymd(weekStartOf(n === 0 ? today() : ui.date));
+      ui.planMonth = null;
+    }
+    return render();
+  }
+  if ((el = closestData(t, "goto"))) {
+    ui.date = parseYmd(el.dataset.goto);
+    ui.view = "day";
+    return render();
+  }
+  if (t.dataset.toggle) {
+    ui[t.dataset.toggle] = t.checked;
+    return render();
+  }
+  if ((el = closestData(t, "toggleopen"))) {
+    ui.open[el.dataset.toggleopen] = !ui.open[el.dataset.toggleopen];
+    return render();
+  }
+  if ((el = closestData(t, "sidetab"))) {
+    const [v, tab] = el.dataset.sidetab.split(":");
+    ui.sideTab[v] = tab;
+    ui.filter = "";
+    return render();
+  }
+  if ((el = closestData(t, "planmonth"))) {
+    const m = ui.planMonth || new Date(ui.date.getFullYear(), ui.date.getMonth(), 1);
+    ui.planMonth = new Date(m.getFullYear(), m.getMonth() + Number(el.dataset.planmonth), 1);
+    return render();
+  }
+  if ((el = closestData(t, "planmonthset"))) {
+    ui.planMonth = parseYmd(el.dataset.planmonthset);
+    ui.sideTab.weeks = "planned";
+    return render();
+  }
+  if ((el = closestData(t, "bulk"))) return onBulk(el.dataset.bulk);
+  if ((el = closestData(t, "mmode"))) {
+    ui.masterMode = el.dataset.mmode;
+    return render();
+  }
+  if ((el = closestData(t, "addcol"))) {
+    ui.adding = { col: Number(el.dataset.addcol), kind: el.dataset.addkind };
+    return render();
+  }
+  if ((el = closestData(t, "collapse"))) {
+    ui.collapsed[el.dataset.collapse] = !ui.collapsed[el.dataset.collapse];
+    return render();
+  }
+  if ((el = closestData(t, "tpl"))) return onTemplate(el.dataset.tpl);
+  if ((el = closestData(t, "proc"))) return onProc(el.dataset.proc);
+  if ((el = closestData(t, "tbedit"))) return editTimeBlock(el.dataset.tbedit, parseYmd(el.dataset.date));
+  if ((el = closestData(t, "tbadd"))) return addTimeBlock(parseYmd(el.dataset.tbadd));
+  if ((el = closestData(t, "act-global"))) return onGlobal(el.dataset.actGlobal);
+  const mk = closestData(t, "mkey");
+  if (mk && !t.closest("[data-act]")) {
+    const col = Number(mk.dataset.col);
+    ui.mpath = [...ui.mpath.slice(0, col), mk.dataset.mkey];
+    ui.mcol = col;
+    ui.adding = null;
+    return render();
+  }
+  const a = t.closest("[data-act]")?.dataset.act;
+  if (!a) return;
+  if (a === "edittitle") {
+    e.stopPropagation();
+    const d = t.closest(".rp-detail");
+    const txt = d && d.querySelector(".rp-dtext");
+    if (txt) startEdit(txt, d.dataset.task);
+    return;
+  }
+  if (a === "plancal") {
+    const uid = t.closest("[data-task]")?.dataset.task;
+    if (!uid) return;
+    const v = await planPicker(uid, snapshot());
+    if (!v) return;
+    if (v === "clear") return act(() => setPlan(uid, "none", null), "unplan");
+    const [level, ds] = v.split(":");
+    const date = parseYmd(ds);
+    // Going more general than an existing plan asks first.
+    const p = planState(uid, snapshot());
+    const specific = [
+      ...(level === "month" ? p.weeks.map((w) => planLabel("week", w)) : []),
+      ...(level !== "day" ? p.days.map((d) => planLabel("day", d)) : []),
+    ];
+    let removeSpecific = false;
+    if (specific.length) {
+      const ans = await askGeneral(specific.join(" and "), planLabel(level, level === "week" ? weekStartOf(date) : date));
+      if (!ans) return;
+      removeSpecific = ans === "just";
+    }
+    let dropped = [];
+    await act(async () => (dropped = await setPlan(uid, level, date, { removeSpecific })), `plan for a ${level}`);
+    if (dropped.length) {
+      const target = planLabel(level, level === "week" ? weekStartOf(date) : date);
+      const was = dropped.join(" and ");
+      toast(`This task was planned for ${was}, but since you chose ${target}, ${dropped.length > 1 ? "those plans have" : `the ${dropped[0].startsWith("week") ? "week" : "month"} plan has`} been dropped.`);
+    }
+    return;
+  }
+  if (a === "nodedone") {
+    e.stopPropagation();
+    t.checked = false;
+    return nodeDone(t.dataset.node);
+  }
+  if (a === "nodemenu") {
+    e.stopPropagation();
+    return openNodeMenu(t.dataset.node);
+  }
+  const info = cardInfo(t);
+  if (!info) return;
+  const uid = info.taskUid;
+  const d = ui.view === "day" || ui.view === "days" ? ui.date : today();
+  if (info.project && a === "remove") return info.entryUid && act(() => deleteBlock(info.entryUid));
+  if (!uid) return;
+  switch (a) {
+    case "check":
+      return act(() => setDone(uid, t.checked), t.checked ? "check off" : "uncheck");
+    case "today":
+      return act(() => planForDay(uid, ui.view === "day" ? ui.date : today()), "plan for today");
+    case "tomorrow":
+      return act(async () => {
+        const target = addDays(info.kind === "day" ? ui.date : today(), 1);
+        if (info.kind === "day" && !info.hasSessions) {
+          const plan = await ensureDayPlan(target);
+          await moveBlock(info.entryUid, plan.sections[0]?.uid || (await ensureSection(target, null)));
+          await syncStart(uid);
+        } else {
+          await planForDay(uid, target);
+        }
+      });
+    case "day": {
+      const date = await pickDate("Plan for which day?", false);
+      if (date) return act(() => planForDay(uid, date), "plan for a day");
+      return;
+    }
+    case "week":
+      return act(() => place({ taskUid: uid }, { kind: "pool", title: weekTitle(d) }, info.kind === "pool" ? info : null));
+    case "month":
+      return act(() => place({ taskUid: uid }, { kind: "pool", title: monthTitle(ui.view === "months" ? ui.date : today()) }));
+    case "due": {
+      const date = await pickDate("Due date", true);
+      if (date !== undefined) return act(() => setDue(uid, date), "due date");
+      return;
+    }
+    case "someday":
+      return act(() => setSomeday(uid, true), "move to Someday");
+    case "unsomeday":
+      return act(() => setSomeday(uid, false), "out of Someday");
+    case "move": {
+      const node = await pickNode(organize(snapshot()));
+      if (node !== undefined) return act(() => setProject(uid, node), "move to project");
+      return;
+    }
+    case "remove":
+      if (!info.entryUid) return;
+      if (info.hasSessions && !(await confirmBox("This entry has tracked time. Remove it and its time log?", "Remove"))) return;
+      return act(() => deleteBlock(info.entryUid), "remove from plan");
+    case "open":
+      return openInSidebar(uid, false);
+    case "delete":
+      if (!(await confirmDeleteTask(uid))) return;
+      return act(() => deleteTask(uid), "delete task");
+    case "context":
+      return showContext(uid);
+    case "start": {
+      if (!e.shiftKey) return act(() => startTimer(info.entryUid), "start timer");
+      const ans = await promptBox("When did you start? Minutes ago (20, 1h15m) or a time (9:40)", "20");
+      if (!ans) return;
+      const from = parseStartedAgo(ans);
+      if (!from) return toast("Couldn't read that. Try 20, 1h15m or 9:40.");
+      return act(() => startTimer(info.entryUid, from), "start timer");
+    }
+    case "stop":
+      return act(async () => {
+        for (const p of Object.values(getDayPlans())) for (const s of p.sections) for (const en of s.entries) if (en.uid === info.entryUid && en.open) await stopSession(en.open);
+      });
+  }
+}
+
+async function onProc(cmd) {
+  const [k, ...rest] = cmd.split(":");
+  const arg = rest.join(":");
+  if (k === "open") {
+    ui.proc = { source: arg || "triage", mode: "groups", page: null, seen: new Set() };
+    ui.view = "process";
+    return render();
+  }
+  if (k === "src") {
+    ui.proc = { source: arg, mode: "groups", page: null, seen: new Set() };
+    return render();
+  }
+  if (k === "groups") {
+    ui.proc.mode = "groups";
+    ui.proc.page = null;
+    ui.proc.seen = new Set();
+    return render();
+  }
+  if (k === "one") {
+    ui.proc.mode = "tasks";
+    ui.proc.page = arg || null;
+    ui.proc.seen = new Set();
+    return render();
+  }
+  if (k === "do") return procDecide(arg);
+  if (k === "sidebar") {
+    const task = procQueue(snapshot())[0];
+    if (task) openContextInSidebar(task.uid, contextParts(task.uid));
+    return;
+  }
+  if (k.startsWith("all-")) return procGroup(arg, k.slice(4));
+}
+
+async function onBulk(kind) {
+  const snap = snapshot();
+  if (kind === "stale") {
+    const items = dueGroups(snap).find((g) => g[0] === "stale")[1];
+    if (!items.length || !(await confirmBox(`Move ${items.length} old, never-planned tasks to Someday?`, "Move"))) return;
+    return act(async () => {
+      for (const x of items) await setSomeday(x.uid, true);
+    });
+  }
+  if (kind === "carry") {
+    const d = ui.date;
+    const items = leftBehind(snap).map((x) => x.task);
+    return act(async () => {
+      for (const x of items) await planForDay(x.uid, d);
+    });
+  }
+}
+
+async function onTemplate(kind) {
+  const ws = weekStartOf(ui.date);
+  const tpls = getTemplates();
+  const sel = document.querySelector(`#${PANEL_ID} [data-tplselect]`)?.value;
+  const tpl = tpls.find((x) => x.name === sel);
+  if (kind === "save") {
+    const name = await promptBox("Save this week as a template", "e.g. Default week, Conference week", sel || "");
+    if (!name) return;
+    if (tpls.some((x) => x.name === name) && !(await confirmBox(`Replace the template "${name}"?`, "Replace"))) return;
+    ui.sched.tpl = name;
+    return act(() => saveTemplate(name, ws, snapshot()));
+  }
+  if (kind === "clear") {
+    if (!(await confirmBox("Remove this week's time blocks that hold no tasks?", "Clear"))) return;
+    return act(async () => {
+      const plans = getDayPlans();
+      for (let i = 0; i < 7; i++) for (const s of plans[ymd(addDays(ws, i))]?.sections || []) if (!s.entries.length) await deleteBlock(s.uid);
+    });
+  }
+  if (!tpl) return;
+  if (kind === "default") {
+    extAPI.settings.set("defaultTemplate", setting("defaultTemplate", "") === tpl.name ? "" : tpl.name);
+    return render();
+  }
+  if (kind === "replace" && !(await confirmBox(`Apply "${tpl.name}" to this week? Blocks that hold tasks are kept.`, "Apply"))) return;
+  return act(() => loadTemplate(tpl, ws, kind === "replace" ? "replace" : "merge"), "apply template");
+}
+
+async function addTimeBlock(date) {
+  const r = await editBlockModal({ name: "", start: null, end: null, entries: [], isNew: true });
+  if (!r || r === "delete") return;
+  if (r.color !== undefined) setColorFor(r.name, r.color);
+  return act(async () => {
+    if (r.start != null) return createTimeBlock(date, r.start, r.end, r.name);
+    const plan = await ensureDayPlan(date, { empty: true });
+    await createBlock(plan.planUid, r.name);
+    await reorderSections(date);
+  }, "add time block");
+}
+async function editTimeBlock(uid, date) {
+  const plan = getDayPlans()[ymd(date)];
+  const sec = plan && plan.sections.find((s) => s.uid === uid);
+  if (!sec) return;
+  const r = await editBlockModal(sec);
+  if (r === undefined) return;
+  if (r === "delete") return act(() => deleteBlock(uid), "delete time block");
+  if (r.color !== undefined) setColorFor(r.name, r.color);
+  return act(() => updateTimeBlock(uid, date, date, r.start, r.end, r.name), "edit time block");
+}
+
+async function onGlobal(a) {
+  if (a === "close") return closePanel();
+  if (a === "refresh") {
+    invalidate();
+    return render();
+  }
+  if (a === "toggledue") {
+    extAPI.settings.set("showDue", !showDue());
+    return render();
+  }
+  if (a === "undo") return undo();
+  if (a === "seedprojects") return act(() => seedProjects());
+  if (a === "rename" && ui.rename) {
+    const r = ui.rename;
+    ui.rename = null;
+    return act(() => applyRename(r));
+  }
+  if (a === "keepns" && ui.rename) {
+    extAPI.settings.set("prefix", ui.rename.from);
+    extAPI.settings.set("appliedPrefix", ui.rename.from);
+    ui.rename = null;
+    return render();
+  }
+  if (a === "openplan") {
+    const plan = await ensureDayPlan(ui.date);
+    closePanel();
+    return api().ui.mainWindow.openBlock({ block: { uid: plan.planUid } });
+  }
+  if (a === "stoprunning") {
+    const snap = snapshot();
+    if (snap.running) return act(() => stopSession(snap.running.open));
+  }
+}
+
+/* The task in place: where it was written, the blocks around it, and its notes and subtasks. */
+/* The task in place: breadcrumb, parent, nearby blocks, and its notes and subtasks (two levels). */
+function contextParts(uid) {
+  const anc = ancestors(uid);
+  const parent = anc[0];
+  const page = anc[anc.length - 1];
+  const line = (s, cls = "") => {
+    const done = DONE_RE.test(s);
+    const box = TODO_RE.test(s) || done ? `<span class="rp-cbox ${done ? "rp-cdone" : ""}">${done ? "✓" : ""}</span>` : `<span class="rp-cdot"></span>`;
+    return `<div class="rp-cline ${cls} ${done ? "rp-cdoneline" : ""}">${box}<span>${esc(plain(s) || s)}</span></div>`;
+  };
+  const kidsOf = (u) => childrenOf(u).filter((c) => !isAttrLine(c.string) && !isTimerLog(c.string));
+  const crumbs = [...anc].reverse().map((a) => esc(a.title || plain(a.string))).join(' <span class="rp-sep">›</span> ');
+  const siblings = parent ? childrenOf(parent.uid).filter((c) => !isAttrLine(c.string)) : [];
+  const idx = siblings.findIndex((s) => s.uid === uid);
+  const shown = siblings.slice(Math.max(0, idx - 4), idx + 5);
+  const kids = kidsOf(uid);
+  const body = shown
+    .map((s) =>
+      s.uid === uid
+        ? `${line(s.string, "rp-cself")}<div class="rp-ckids">${kids.map((k) => line(k.string) + kidsOf(k.uid).map((g) => `<div class="rp-ckids">${line(g.string)}</div>`).join("")).join("")}</div>`
+        : line(s.string)
+    )
+    .join("");
+  const more = siblings.length > shown.length ? `<div class="rp-cmore">${siblings.length - shown.length} more block${siblings.length - shown.length === 1 ? "" : "s"} at this level</div>` : "";
+  const parentLine = parent && !parent.title ? `<div class="rp-cparent">${line(parent.string)}</div>` : "";
+  const html = `<div class="rp-crumbs rp-ccrumbs">${crumbs}</div>${parentLine}<div class="rp-cbody ${parentLine ? "rp-cindent" : ""}">${body}${more}</div>`;
+  return { html, parent, page };
+}
+function openContextInSidebar(uid, parts) {
+  if (parts.parent && !parts.parent.title) openInSidebar(parts.parent.uid, false);
+  else if (parts.page) openInSidebar(parts.page.uid, true);
+}
+async function showContext(uid) {
+  const parts = contextParts(uid);
+  const r = await modal(
+    `<div class="rp-ctx">${parts.html}
+      <div class="rp-row"><button data-v="close">Close</button><span style="flex:1"></span>
+        <button data-v="task">Open task in sidebar</button>
+        <button class="rp-primary" data-v="around">Open with surroundings in sidebar</button></div></div>`,
+    (bg, done) => bg.querySelectorAll("button[data-v]").forEach((b) => b.addEventListener("click", () => done(b.dataset.v)))
+  );
+  if (r === "task") openInSidebar(uid, false);
+  if (r === "around") openContextInSidebar(uid, parts);
+}
+
+/* --------------------------------------------- Process mode (experimental)
+ * Work through Triage or the Inbox: first by source page (one decision for a whole page), then one task at a time
+ * with single-key decisions. Every decision is one undo step. */
+async function notATask(uid) {
+  const s = getString(uid);
+  if (s != null && TODO_RE.test(s)) await updateBlock(uid, s.replace(TODO_RE, ""));
+}
+/* Laid out in rows: decide its fate / plan it / organize it. */
+const PROC_KEYS = {
+  d: ["done", "Done"],
+  n: ["notask", "No longer needed"],
+  s: ["someday", "Someday"],
+  t: ["today", "Today"],
+  w: ["week", "This week"],
+  m: ["month", "This month"],
+  p: ["project", "File in project…"],
+  u: ["due", "Due date…"],
+};
+function procQueue(snap) {
+  const org = organize(snap);
+  const pr = ui.proc;
+  let list = pr.source === "inbox" ? org.inbox : org.triage;
+  if (pr.page) list = list.filter((t) => t.page === pr.page);
+  return list.filter((t) => !pr.seen.has(t.uid));
+}
+async function procDecide(kind) {
+  const snap = snapshot();
+  const task = procQueue(snap)[0];
+  if (!task) return;
+  const uid = task.uid;
+  const labels = { done: "done", notask: "no longer needed", someday: "Someday", today: "plan for today", week: "this week", month: "this month", due: "due date", project: "file in project" };
+  if (kind === "skip") {
+    ui.proc.seen.add(uid);
+    return render();
+  }
+  let fn;
+  if (kind === "done") fn = () => setDone(uid, true);
+  else if (kind === "notask") fn = () => notATask(uid);
+  else if (kind === "someday") fn = () => setSomeday(uid, true);
+  else if (kind === "today") fn = () => planForDay(uid, today());
+  else if (kind === "week") fn = () => place({ taskUid: uid }, { kind: "pool", title: weekTitle(today()) });
+  else if (kind === "month") fn = () => place({ taskUid: uid }, { kind: "pool", title: monthTitle(today()) });
+  else if (kind === "due") {
+    const d = await pickDate("Due date", false);
+    if (!d) return;
+    fn = () => setDue(uid, d);
+  } else if (kind === "project") {
+    const node = await pickNode(organize(snap));
+    if (node === undefined) return;
+    fn = () => setProject(uid, node);
+  }
+  ui.proc.seen.add(uid); // planned or dated Inbox tasks stay in the Inbox, so move past them explicitly
+  await act(fn, `${labels[kind]} (Process)`);
+  undoStack[undoStack.length - 1] && (undoStack[undoStack.length - 1].procUid = uid);
+}
+async function procGroup(page, kind) {
+  const org = organize(snapshot());
+  const list = (ui.proc.source === "inbox" ? org.inbox : org.triage).filter((t) => t.page === page);
+  if (!list.length) return;
+  const label = { someday: "Someday", done: "done", notask: "no longer needed" }[kind];
+  if (!(await confirmBox(`Mark all ${list.length} task${list.length === 1 ? "" : "s"} from "${page}" as ${label}?`, "Yes"))) return;
+  await act(async () => {
+    for (const t of list) {
+      if (kind === "someday") await setSomeday(t.uid, true);
+      if (kind === "done") await setDone(t.uid, true);
+      if (kind === "notask") await notATask(t.uid);
+    }
+  }, `${list.length} tasks → ${label}`);
+}
+function viewProcess(snap) {
+  const org = organize(snap);
+  const pr = ui.proc;
+  const all = pr.source === "inbox" ? org.inbox : org.triage;
+  const srcName = pr.source === "inbox" ? "Inbox" : "Triage";
+  const switcher = `<div class="rp-seg rp-seg-sm"><button class="rp-pill ${pr.source === "triage" ? "rp-on" : ""}" data-proc="src:triage">Triage ${org.triage.length}</button><button class="rp-pill ${pr.source === "inbox" ? "rp-on" : ""}" data-proc="src:inbox">Inbox ${org.inbox.length}</button></div>`;
+  if (pr.mode === "groups") {
+    const groups = {};
+    for (const t of all) (groups[t.page] = groups[t.page] || []).push(t);
+    const rows = Object.entries(groups)
+      .sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))
+      .map(
+        ([page, ts]) => `<div class="rp-pgroup">
+          <div class="rp-pghead"><span class="rp-pgname">${esc(page)}</span><span class="rp-count">${ts.length} task${ts.length === 1 ? "" : "s"}</span>
+            <span style="flex:1"></span>
+            <button class="rp-pill rp-tiny" data-proc="one:${esc(page)}">Go through these</button>
+            <button class="rp-pill rp-tiny" data-proc="all-someday:${esc(page)}">All → Someday</button>
+            <button class="rp-pill rp-tiny" data-proc="all-notask:${esc(page)}">None needed anymore</button>
+            <button class="rp-pill rp-tiny" data-proc="all-done:${esc(page)}">All done</button></div>
+          <div class="rp-pgtasks">${ts.slice(0, 4).map((t) => `<div class="rp-pgtask">${esc(plain(t.raw))}</div>`).join("")}${ts.length > 4 ? `<div class="rp-pgtask rp-pgmore">+ ${ts.length - 4} more</div>` : ""}</div>
+        </div>`
+      )
+      .join("");
+    return `<div class="rp-single rp-process">
+      <div class="rp-tools">${switcher}<span class="rp-hint">Grouped by the page each task was written on. Clear whole pages first, then go one by one.</span>
+        <span style="flex:1"></span><button class="rp-pill rp-primary" data-proc="one:" ${all.length ? "" : "disabled"}>Go through all ${all.length}, one by one →</button></div>
+      <div class="rp-scroll" data-scroll="proc">${rows || `<div class="rp-pdone">${srcName} is empty. Nicely done.</div>`}</div></div>`;
+  }
+  const queue = procQueue(snap);
+  const total = queue.length + pr.seen.size;
+  const task = queue[0];
+  const back = `<button class="rp-pill rp-tiny" data-proc="groups">← Pages</button>`;
+  if (!task)
+    return `<div class="rp-single rp-process"><div class="rp-tools">${back}${switcher}</div>
+      <div class="rp-pdone">${pr.page ? `Done with “${esc(pr.page)}”.` : `${srcName} is clear.`} <button class="rp-pill" data-proc="groups">Back to pages</button></div></div>`;
+  const parts = contextParts(task.uid);
+  const done = pr.seen.size;
+  const btns = Object.entries(PROC_KEYS)
+    .map(([k, [kind, label]]) => `<button class="rp-pkey" data-proc="do:${kind}"><kbd>${k.toUpperCase()}</kbd>${label}</button>`)
+    .join("");
+  return `<div class="rp-single rp-process">
+    <div class="rp-tools">${back}${switcher}<span class="rp-hint">${pr.page ? `From “${esc(pr.page)}” · ` : ""}${done + 1} of ${total}</span>
+      <div class="rp-pbar"><i style="width:${Math.round((done / Math.max(1, total)) * 100)}%"></i></div></div>
+    <div class="rp-scroll" data-scroll="proc"><div class="rp-pcard">
+      <div class="rp-ptitle">${esc(plain(task.raw))}</div>
+      <div class="rp-pmeta">Written ${task.created ? new Date(task.created).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : ""} on ${esc(task.page)}</div>
+      <div class="rp-pctx">${parts.html}<button class="rp-link" data-proc="sidebar">Open with surroundings in sidebar</button></div>
+      <div class="rp-pkeys">${btns}<button class="rp-pkey rp-pskip" data-proc="do:skip"><kbd>→</kbd>Skip <span class="rp-hint">(or Tab)</span></button></div>
+      <div class="rp-hint">⌘Z undoes the last decision.</div>
+    </div></div></div>`;
+}
+
+/* Schedule grid: drag to create, drag to move, drag the bottom edge to resize, click to edit. */
+const snap15 = (m) => Math.round(m / 15) * 15;
+function onPointerDown(e) {
+  if (ui.view !== "schedule" || e.button !== 0) return;
+  const col = e.target.closest(".rp-scol");
+  if (!col) return;
+  const tb = e.target.closest(".rp-tb[data-tb]");
+  e.preventDefault();
+  const startMin = dayStartHour() * 60;
+  const endMin = dayEndHour() * 60;
+  const y0 = e.clientY;
+  let moved = false;
+  let onMove;
+  let onUp;
+  if (tb) {
+    const mode = e.target.classList.contains("rp-tbresize") ? "resize" : "move";
+    const s0 = +tb.dataset.start;
+    const e0 = +tb.dataset.end;
+    let s1 = s0;
+    let e1 = e0;
+    let toDate = tb.dataset.date;
+    tb.classList.add("rp-dragging");
+    onMove = (ev) => {
+      const dy = (ev.clientY - y0) / PPM;
+      if (Math.abs(ev.clientY - y0) > 3 || Math.abs(ev.clientX - e.clientX) > 3) moved = true;
+      if (mode === "resize") {
+        e1 = Math.min(endMin, Math.max(s0 + 15, snap15(e0 + dy)));
+        tb.style.height = `${(e1 - s0) * PPM}px`;
+      } else {
+        const len = e0 - s0;
+        s1 = Math.max(startMin, Math.min(endMin - len, snap15(s0 + dy)));
+        e1 = s1 + len;
+        tb.style.top = `${(s1 - startMin) * PPM}px`;
+        const over = document.elementsFromPoint(ev.clientX, ev.clientY).find((x) => x.classList && x.classList.contains("rp-scol"));
+        if (over && over.dataset.scol !== toDate) {
+          over.appendChild(tb);
+          toDate = over.dataset.scol;
+        }
+      }
+      tb.querySelector(".rp-tbtime").textContent = tmRange(s1, e1);
+    };
+    onUp = () => {
+      tb.classList.remove("rp-dragging");
+      if (!moved) return editTimeBlock(tb.dataset.tb, parseYmd(tb.dataset.date));
+      const name = parseBlock(getString(tb.dataset.tb)).name;
+      act(() => updateTimeBlock(tb.dataset.tb, parseYmd(tb.dataset.date), parseYmd(toDate), s1, e1, name), "move time block");
+    };
+  } else {
+    const rect = col.getBoundingClientRect();
+    const at = (y) => Math.max(startMin, Math.min(endMin, snap15((y - rect.top) / PPM + startMin)));
+    const m0 = Math.max(startMin, Math.min(endMin, Math.floor(((y0 - rect.top) / PPM + startMin) / 15) * 15));
+    let m1 = m0 + 60;
+    const ghost = document.createElement("div");
+    ghost.className = "rp-tb rp-newtb";
+    col.appendChild(ghost);
+    const draw = () => {
+      const a = Math.min(m0, m1);
+      const b = Math.max(m0, m1);
+      ghost.style.top = `${(a - startMin) * PPM}px`;
+      ghost.style.height = `${(b - a) * PPM}px`;
+      ghost.innerHTML = `<div class="rp-tbtime">${tmRange(a, b)}</div>`;
+    };
+    draw();
+    onMove = (ev) => {
+      if (Math.abs(ev.clientY - y0) > 4) moved = true;
+      if (moved) {
+        m1 = at(ev.clientY);
+        if (m1 === m0) m1 = m0 + 15;
+        draw();
+      }
+    };
+    onUp = async () => {
+      const a = Math.min(m0, m1);
+      const b = Math.max(m0, m1);
+      const name = await promptBox(`New block, ${tmRange(a, b)}`, "e.g. Deep work");
+      ghost.remove();
+      if (name) act(() => createTimeBlock(parseYmd(col.dataset.scol), a, b, name), "add time block");
+    };
+  }
+  const move = (ev) => onMove(ev);
+  const up = () => {
+    document.removeEventListener("pointermove", move);
+    document.removeEventListener("pointerup", up);
+    onUp();
+  };
+  document.addEventListener("pointermove", move);
+  document.addEventListener("pointerup", up);
+}
+
+function millerKey(e) {
+  if (ui.view !== "master" || ui.masterMode === "due") return false;
+  if (!["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)) return false;
+  const org = organize(snapshot());
+  if (!org.tree) return false;
+  const keys = [null, ...ui.mpath];
+  const c = Math.min(ui.mcol, keys.length - 1);
+  const items = columnItems(org, keys[c]);
+  const idx = items.findIndex((it) => it.key === ui.mpath[c]);
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    const ni = Math.max(0, Math.min(items.length - 1, idx + (e.key === "ArrowDown" ? 1 : -1)));
+    if (items[ni]) ui.mpath = [...ui.mpath.slice(0, c), items[ni].key];
+  } else if (e.key === "ArrowRight") {
+    const cur = ui.mpath[c];
+    if (cur && !cur.startsWith("t:")) {
+      const next = columnItems(org, cur);
+      if (next.length) {
+        ui.mpath = [...ui.mpath.slice(0, c + 1), next[0].key];
+        ui.mcol = c + 1;
+      }
+    } else if (!cur && items[0]) ui.mpath = [items[0].key];
+  } else if (e.key === "ArrowLeft" && c > 0) {
+    ui.mpath = ui.mpath.slice(0, c);
+    ui.mcol = c - 1;
+  }
+  render();
+  return true;
+}
+
+/* Master list keys, caught at the window (like Process mode) so they work wherever focus is and before Roam takes them:
+ * arrows move, T adds a task, P a project, M a milestone, C a category, in whatever you're looking at. */
+function addKey(e) {
+  const kind = { t: "task", p: "project", m: "milestone", c: "category" }[e.key.toLowerCase()];
+  if (!kind) return false;
+  const org = organize(snapshot());
+  // The deepest selected container (category, project, Inbox, Someday): its column is where the new item goes.
+  let c = 0;
+  let key = null;
+  ui.mpath.forEach((k, i) => {
+    if (!k.startsWith("t:")) {
+      c = i + 1;
+      key = k;
+    }
+  });
+  const node = key && key.startsWith("n:") ? org.tree?.nodes[key.slice(2)] : null;
+  const ok =
+    kind === "category" ? true
+    : kind === "task" ? key && (key.startsWith("n:") || key === "s:inbox" || key === "s:someday")
+    : kind === "project" ? node && node.type === "category"
+    : node && node.type !== "category";
+  if (!ok) return false;
+  ui.adding = kind === "category" ? { col: 0, kind } : { col: c, kind };
+  render();
+  return true;
+}
+function onPanelKeys(e) {
+  if (!document.getElementById(PANEL_ID) || document.querySelector(".rp-modal-bg")) return;
+  const t = e.target;
+  if (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable) return;
+  if (t.closest && !t.closest(`#${PANEL_ID}`) && t !== document.body && t !== document.documentElement) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  let handled = false;
+  if (e.key === "Escape") {
+    if (ui.pop) {
+      ui.pop = null;
+      render();
+    } else closePanel();
+    handled = true;
+  } else if (ui.view === "master" && ui.masterMode !== "due") handled = millerKey(e) || addKey(e);
+  if (handled) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}
+/* Right-clicks inside the planner, caught at the window so Roam's own menu doesn't take them. */
+function onPanelContextMenu(e) {
+  if (!e.target.closest || !e.target.closest(`#${PANEL_ID}`)) return;
+  onContextMenu(e);
+  if (e.defaultPrevented) e.stopPropagation();
+}
+
+/* Process mode keys are caught at the window, before Roam's own shortcuts can take them. */
+function onProcKeys(e) {
+  if (!document.getElementById(PANEL_ID) || ui.view !== "process" || ui.proc?.mode !== "tasks") return;
+  if (document.querySelector(".rp-modal-bg")) return;
+  const t = e.target;
+  if (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const k = e.key.toLowerCase();
+  const kind = k === "arrowright" || k === "tab" ? "skip" : PROC_KEYS[k] ? PROC_KEYS[k][0] : null;
+  if (!kind) return;
+  e.preventDefault();
+  e.stopPropagation();
+  procDecide(kind);
+}
+
+async function onKeydown(e) {
+  if (e.target.closest(".rp-modal-bg")) return;
+  if (e.target.classList.contains("rp-madd")) {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      ui.adding = null;
+      return render();
+    }
+    if (e.key !== "Enter") return;
+    const text = e.target.value.trim();
+    const kind = e.target.dataset.addkind;
+    const key = e.target.dataset.addkey || null;
+    ui.adding = null;
+    if (!text) return render();
+    return act(async () => {
+      const org = organize(snapshot());
+      const node = key && key.startsWith("n:") ? org.tree.nodes[key.slice(2)] : null;
+      if (kind === "category") return createBlock(await ensurePage(projectsTitle()), `[[${text}]]`);
+      if ((kind === "project" || kind === "milestone") && node) return createBlock(node.uid, `{{[[TODO]]}} [[${text}]] #${kind}`);
+      if (node) return createBlock(await ensurePage(node.title), `{{[[TODO]]}} ${text}`);
+      const t = today();
+      const uid = gen();
+      await createBlock(await ensurePage(dayTitle(t), dayUid(t)), `{{[[TODO]]}} ${text}`, "last", uid);
+      if (key === "s:someday") await setSomeday(uid, true);
+    });
+  }
+  if (e.target.classList.contains("rp-add") && e.key === "Enter") {
+    const input = e.target;
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = "";
+    return act(async () => {
+      // New tasks are written on today's daily note, then planned where you typed them.
+      const t = today();
+      const uid = gen();
+      await createBlock(await ensurePage(dayTitle(t), dayUid(t)), `{{[[TODO]]}} ${text}`, "last", uid);
+      if (input.dataset.pool) return place({ taskUid: uid }, { kind: "pool", title: input.dataset.pool });
+      const d = parseYmd(input.dataset.day);
+      const plan = await ensureDayPlan(d);
+      const sec = (sameDay(d, t) && sectionForNow(plan)) || plan.sections[0];
+      await place({ taskUid: uid }, { kind: "section", date: d, label: sec ? sec.label : null });
+    });
+  }
+  if (e.key === "Escape" && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) {
+    e.stopPropagation();
+    return closePanel();
+  }
+  if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "z" && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) {
+    e.preventDefault();
+    e.stopPropagation();
+    return undo();
+  }
+}
+
+let filterTimer = null;
+function onInput(e) {
+  if (e.target.classList.contains("rp-filter")) {
+    ui.filter = e.target.value;
+    clearTimeout(filterTimer);
+    filterTimer = setTimeout(render, 200);
+  }
+}
+function onChange(e) {
+  if (e.target.matches("[data-tplselect]")) {
+    ui.sched.tpl = e.target.value;
+    render();
+  }
+}
+
+function onDragStart(e) {
+  const info = cardInfo(e.target);
+  if (!info) return;
+  e.stopPropagation();
+  e.dataTransfer.setData("application/x-rp", JSON.stringify(info));
+  e.dataTransfer.setData("text/plain", info.taskUid ? `((${info.taskUid}))` : `[[${info.project}]]`);
+  e.dataTransfer.effectAllowed = "copyMove";
+  e.target.closest(".rp-card, .rp-proj, .rp-trow, .rp-mitem")?.classList.add("rp-dragging");
+}
+function onDragOver(e) {
+  const z = e.target.closest(".rp-zone[data-kind]");
+  if (!z) return;
+  e.preventDefault();
+  document.querySelectorAll(".rp-over").forEach((x) => x !== z && x.classList.remove("rp-over"));
+  z.classList.add("rp-over");
+}
+function onDragLeave(e) {
+  const z = e.target.closest(".rp-zone[data-kind]");
+  if (z && !z.contains(e.relatedTarget)) z.classList.remove("rp-over");
+}
+function onDrop(e) {
+  const target = zoneTarget(e.target);
+  document.querySelectorAll(".rp-over").forEach((x) => x.classList.remove("rp-over"));
+  if (!target) return;
+  e.preventDefault();
+  let info;
+  try {
+    info = JSON.parse(e.dataTransfer.getData("application/x-rp"));
+  } catch (err) {
+    return;
+  }
+  if (target.kind === "pool" && info.kind === "pool" && info.poolTitle === target.title) return;
+  if (target.kind === "node" || target.kind === "smart") {
+    if (!info.taskUid) return;
+    return act(async () => {
+      if (target.kind === "smart" && target.smart === "someday") return setSomeday(info.taskUid, true);
+      await setSomeday(info.taskUid, false);
+      const tree = getTree();
+      return setProject(info.taskUid, target.kind === "node" ? tree.nodes[target.uid] : null);
+    });
+  }
+  // Option/Alt-drag adds another day instead of rescheduling.
+  act(() => place({ taskUid: info.taskUid, project: info.project, addDay: e.altKey }, target, info), "move");
+}
+
+/* --------------------------------------------------------------- panel/life */
+
+function nodeByUid(uid) {
+  return organize(snapshot()).tree?.nodes[uid] || null;
+}
+async function nodeDone(uid) {
+  const n = nodeByUid(uid);
+  if (!n || !(await confirmNodeDone(n))) return render();
+  return act(() => setDone(uid, true), `complete ${n.type}`);
+}
+async function openNodeMenu(uid) {
+  const n = nodeByUid(uid);
+  if (!n) return;
+  const v = await nodeMenu(n);
+  if (!v) return;
+  if (v.startsWith("type:")) {
+    const type = v.slice(5);
+    if (type !== n.type) await act(() => setNodeType(n, type), `make ${type}`);
+  } else if (v === "due") {
+    const date = await pickDate(`Due date for “${n.label}”`, true);
+    if (date !== undefined) await act(() => setNodeDue(n, date), "due date");
+  } else if (v === "done") return nodeDone(uid);
+  else if (v === "open") openInSidebar(uid, false);
+}
+function onContextMenu(e) {
+  if (e.target.closest("input,textarea")) return;
+  const task = e.target.closest("[data-task]");
+  if (task && task.dataset.task && !e.target.closest(".rp-pop")) {
+    // Right-click any task: its details, the same panel as in the Master list.
+    e.preventDefault();
+    ui.pop = task.dataset.task;
+    return render();
+  }
+  const el = e.target.closest("[data-node]");
+  if (!el) return;
+  e.preventDefault();
+  openNodeMenu(el.dataset.node);
+}
+
+function openPanel(view) {
+  if (view) {
+    ui.view = view;
+    ui.date = today();
+    if (view === "weeks") ui.scrollToWeek = ymd(weekStartOf(today()));
+  }
+  let root = document.getElementById(PANEL_ID);
+  if (!root) {
+    root = document.createElement("div");
+    root.lang = document.documentElement.lang || "en"; // lets long words hyphenate in narrow columns
+    root.id = PANEL_ID;
+    root.innerHTML = `<div class="rp-panel"></div>`;
+    root.addEventListener("mousedown", (e) => e.target === root && closePanel());
+    root.addEventListener("click", onClick);
+    window.addEventListener("contextmenu", onPanelContextMenu, true);
+    root.addEventListener("keydown", onKeydown);
+    root.addEventListener("input", onInput);
+    root.addEventListener("change", onChange);
+    root.addEventListener("pointerdown", onPointerDown);
+    root.addEventListener("dragstart", onDragStart);
+    root.addEventListener("dragover", onDragOver);
+    root.addEventListener("dragleave", onDragLeave);
+    root.addEventListener("drop", onDrop);
+    root.addEventListener("dragend", () => root.querySelectorAll(".rp-dragging,.rp-over").forEach((x) => x.classList.remove("rp-dragging", "rp-over")));
+    document.body.appendChild(root);
+    window.addEventListener("keydown", onProcKeys, true);
+    window.addEventListener("keydown", onPanelKeys, true);
+  }
+  root.tabIndex = -1;
+  ui.rename = pendingRename();
+  render();
+  invalidate();
+  ensureTypeTags().then(() => {
+    invalidate();
+    render();
+  });
+  root.focus();
+  fitBesideSidebar();
+  const sb = document.getElementById("right-sidebar");
+  if (sb && window.ResizeObserver) {
+    ui.sbObserver?.disconnect();
+    ui.sbObserver = new ResizeObserver(fitBesideSidebar);
+    ui.sbObserver.observe(sb);
+  }
+  clearInterval(tickTimer);
+  tickTimer = setInterval(() => {
+    const r = document.getElementById(PANEL_ID);
+    if (r && !document.querySelector(".rp-modal-bg")) {
+      invalidate();
+      render();
+    }
+  }, 60000);
+}
+function closePanel() {
+  clearInterval(tickTimer);
+  window.removeEventListener("keydown", onProcKeys, true);
+  window.removeEventListener("keydown", onPanelKeys, true);
+  window.removeEventListener("contextmenu", onPanelContextMenu, true);
+  ui.sbObserver?.disconnect();
+  document.getElementById(PANEL_ID)?.remove();
+  refreshFloatTimer();
+}
+const togglePanel = (view) => (document.getElementById(PANEL_ID) ? closePanel() : openPanel(view));
+
+async function ensureTodo(uid) {
+  const s = getString(uid);
+  if (s != null && !TODO_RE.test(s) && !DONE_RE.test(s)) await updateBlock(uid, `{{[[TODO]]}} ${s}`);
+}
+const blockCommands = [
+  ["Block & Conquer: Plan for today", async (uid) => planForDay(uid, today())],
+  ["Block & Conquer: Plan for tomorrow", async (uid) => planForDay(uid, addDays(today(), 1))],
+  [
+    "Block & Conquer: Plan for a day…",
+    async (uid) => {
+      const d = await pickDate("Plan for which day?", false);
+      if (d) await planForDay(uid, d);
+    },
+  ],
+  ["Block & Conquer: Add to this week", async (uid) => place({ taskUid: uid }, { kind: "pool", title: weekTitle(today()) })],
+  ["Block & Conquer: Add to this month", async (uid) => place({ taskUid: uid }, { kind: "pool", title: monthTitle(today()) })],
+  [
+    "Block & Conquer: Set due date…",
+    async (uid) => {
+      const d = await pickDate("Due date", true);
+      if (d !== undefined) await setDue(uid, d);
+    },
+  ],
+  [
+    "Block & Conquer: Move to project…",
+    async (uid) => {
+      const node = await pickNode(organize(snapshot()));
+      if (node !== undefined) await setProject(uid, node);
+    },
+  ],
+];
+
+const TOPBAR_SVG = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5l2 2 3.5-3.5"/><path d="M3 16.5l2 2 3.5-3.5"/><path d="M12 7h9"/><path d="M12 17h9"/><path d="M12 12h6"/></svg>`;
+
+function addStyle() {
+  if (!document.getElementById(STYLE_ID)) {
+    const s = document.createElement("style");
+    s.id = STYLE_ID;
+    s.textContent = CSS;
+    document.head.appendChild(s);
+  }
+  if (!document.getElementById(STYLE_ID + "-font")) {
+    const l = document.createElement("link");
+    l.id = STYLE_ID + "-font";
+    l.rel = "stylesheet";
+    l.href = FONT_HREF;
+    document.head.appendChild(l);
+  }
+}
+/* Optional link in Roam's left sidebar, under Daily Notes / Graph Overview / All Pages. */
+const SIDEBAR_ID = "rp-sidebar-link";
+let sidebarObserver = null;
+function addSidebarLink() {
+  const existing = document.getElementById(SIDEBAR_ID);
+  if (setting("sidebarLink", true) === false) {
+    existing?.remove();
+    return;
+  }
+  if (existing) return;
+  const items = [...document.querySelectorAll(".roam-sidebar-content .log-button, .log-button")];
+  const anchor = items.find((x) => /all pages/i.test(x.textContent)) || items[items.length - 1];
+  if (!anchor) return;
+  const el = document.createElement("div");
+  el.id = SIDEBAR_ID;
+  el.className = anchor.className;
+  el.innerHTML = `<span class="rp-sbicon">${TOPBAR_SVG}</span><span>Block &amp; Conquer</span>`;
+  el.addEventListener("click", () => openPanel(ui.view || "day"));
+  anchor.insertAdjacentElement("afterend", el);
+}
+function watchSidebar() {
+  addSidebarLink();
+  let queued = false;
+  sidebarObserver = new MutationObserver(() => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => {
+      queued = false;
+      addSidebarLink();
+    });
+  });
+  sidebarObserver.observe(document.body, { childList: true, subtree: true });
+}
+
+function addTopbarButton() {
+  if (document.getElementById(TOPBAR_ID)) return;
+  const bar = document.querySelector(".rm-topbar");
+  if (!bar) return;
+  const b = document.createElement("span");
+  b.id = TOPBAR_ID;
+  b.className = "bp3-button bp3-minimal bp3-small rp-topbtn";
+  b.title = "Block & Conquer";
+  b.innerHTML = TOPBAR_SVG;
+  b.addEventListener("click", () => togglePanel());
+  // Sit just before Roam's daily-notes / "more" icons when they can be found.
+  const cal = bar.querySelector(".bp3-icon-calendar");
+  const anchor = cal && (cal.closest(".bp3-popover-wrapper") || cal.closest(".bp3-popover-target") || cal.closest(".bp3-button") || cal);
+  if (anchor && anchor.parentElement) anchor.parentElement.insertBefore(b, anchor);
+  else bar.appendChild(b);
+}
+
+function onload({ extensionAPI }) {
+  extAPI = extensionAPI;
+  // Switches that default to on: store it, so Roam's settings panel shows them on.
+  for (const k of ["ttMirror", "sidebarLink"]) if (extensionAPI.settings.get(k) === undefined) extensionAPI.settings.set(k, true);
+  extensionAPI.settings.panel.create({
+    tabTitle: "Block & Conquer",
+    settings: [
+      { id: "timeFormat", name: "Time format", description: "How times are shown. Automatic follows your computer's clock. Blocks are still written in 24-hour time in your graph.", action: { type: "select", items: ["Automatic", "12-hour", "24-hour"], onChange: () => setTimeout(() => { invalidate(); render(); }, 0) } },
+      { id: "weekStart", name: "Week starts on", action: { type: "select", items: ["Sunday", "Monday"] } },
+      { id: "sidebarLink", name: "Link in Roam's left sidebar", description: "Adds Block & Conquer under Daily Notes, Graph Overview and All Pages.", action: { type: "switch", onChange: () => setTimeout(addSidebarLink, 0) } },
+      { id: "dayStart", name: "Schedule starts at (hour)", action: { type: "input", placeholder: "7" } },
+      { id: "dayEnd", name: "Schedule ends at (hour)", action: { type: "input", placeholder: "22" } },
+      { id: "defaultSections", name: "Default day sections", description: "Comma-separated. Days with no time blocks (and no default template) start with these. Default: Anytime, for tasks planned for the day but not for a particular time.", action: { type: "input", placeholder: "Anytime" } },
+      {
+        id: "btMode",
+        name: "Better Tasks user?",
+        description:
+          "For compatibility with the Better Tasks extension. When on, due dates, Someday and projects are stored the Better Tasks way (as child blocks, changed through Better Tasks itself when it's installed), and planning a task for a day sets its Better Tasks start date so its Today view matches yours. When off, they're written on the task line instead (due [[date]], #someday, #[[Project]]). Both are always read. Automatic = on when Better Tasks is installed.",
+        action: { type: "select", items: ["Automatic", "Yes", "No"] },
+      },
+      { id: "prefix", name: "Page namespace", description: "Pages are <namespace>/Projects, <namespace>/Schedule templates and <namespace>/2026 (one per year).", action: { type: "input", placeholder: "Block & Conquer" } },
+      { id: "ttMirror", name: "Mirror projects to Time Tracker", description: "Keeps your categories, projects and milestones as plain-text Time Tracker categories on [[roam/depot/time tracker]], below your own. Requires the Time Tracker extension.", action: { type: "switch", onChange: () => setTimeout(syncTimeTracker, 0) } },
+      { id: "staleDays", name: "Triage threshold (days)", action: { type: "input", placeholder: "90" } },
+    ],
+  });
+  addStyle();
+  addTopbarButton();
+  watchSidebar();
+  document.addEventListener("input", onRoamEdit, true);
+  document.addEventListener("mouseup", onRoamEdit, true);
+  document.addEventListener("keyup", onRoamEdit, true);
+  refreshFloatTimer();
+  floatTimer = setInterval(refreshFloatTimer, 30000);
+  watchProjectsPage();
+  scheduleTTSync(3000);
+  // Timers started or stopped from Roam itself (Time Tracker) show up within a couple of seconds.
+  try {
+    floatPull = () => setTimeout(refreshFloatTimer, 300);
+    api().data.addPullWatch && dayPlanWatch();
+  } catch (e) {}
+  // Better Tasks may load after us; pick up its configured attribute names once it's there.
+  loadBTNames();
+  setTimeout(loadBTNames, 3000);
+  const cmd = (label, callback) => extensionAPI.ui.commandPalette.addCommand({ label, callback });
+  cmd("Block & Conquer: Open", () => openPanel("day"));
+  cmd("Block & Conquer: Days of this week", () => openPanel("days"));
+  cmd("Block & Conquer: Weeks", () => openPanel("weeks"));
+  cmd("Block & Conquer: Months", () => openPanel("months"));
+  cmd("Block & Conquer: Schedule (time blocks)", () => openPanel("schedule"));
+  cmd("Block & Conquer: Master list", () => openPanel("master"));
+  for (const [label, fn] of blockCommands) {
+    cmd(label, async () => {
+      const f = api().ui.getFocusedBlock();
+      const uid = f && f["block-uid"];
+      if (!uid) return;
+      await ensureTodo(uid);
+      await fn(uid);
+    });
+    api().ui.blockContextMenu.addCommand({
+      label,
+      callback: async (ctx) => {
+        await ensureTodo(ctx["block-uid"]);
+        await fn(ctx["block-uid"]);
+      },
+    });
+  }
+}
+
+let floatTimer = null;
+let floatPull = null;
+let floatWatched = [];
+/* Edits made straight on the Projects page (not through the planner) also update the mirror. */
+let projWatch = null;
+function watchProjectsPage() {
+  try {
+    if (projWatch) api().data.removePullWatch(...projWatch);
+    const pattern = "[:block/string {:block/children ...}]";
+    const id = `[:node/title "${projectsTitle().replace(/"/g, '\\"')}"]`;
+    const cb = () => scheduleTTSync();
+    api().data.addPullWatch(pattern, id, cb);
+    projWatch = [pattern, id, cb];
+  } catch (e) {}
+}
+function dayPlanWatch() {
+  // Watch today's daily note for timer blocks being added or closed.
+  const uid = api().util.dateToPageUid(today());
+  const pattern = "[:block/children {:block/children {:block/children {:block/children [:block/string]}}}]";
+  const id = `[:block/uid "${uid}"]`;
+  api().data.addPullWatch(pattern, id, floatPull);
+  floatWatched.push([pattern, id]);
+}
+function onRoamEdit(e) {
+  if (!e.target.closest || !e.target.closest(`#${PANEL_ID}, .rp-modal-bg, #rp-floattimer`)) invalidate();
+}
+function stopProjectsWatch() {
+  try {
+    if (projWatch) api().data.removePullWatch(...projWatch);
+  } catch (e) {}
+  projWatch = null;
+  clearTimeout(ttTimer);
+}
+function onunload() {
+  stopProjectsWatch();
+  document.removeEventListener("input", onRoamEdit, true);
+  document.removeEventListener("mouseup", onRoamEdit, true);
+  document.removeEventListener("keyup", onRoamEdit, true);
+  closePanel();
+  clearInterval(floatTimer);
+  try {
+    for (const [p, id] of floatWatched) api().data.removePullWatch(p, id, floatPull);
+  } catch (e) {}
+  document.getElementById(FLOAT_ID)?.remove();
+  for (const [label] of blockCommands) {
+    try {
+      api().ui.blockContextMenu.removeCommand({ label });
+    } catch (e) {}
+  }
+  document.getElementById(STYLE_ID)?.remove();
+  document.getElementById(STYLE_ID + "-font")?.remove();
+  document.getElementById(TOPBAR_ID)?.remove();
+  sidebarObserver?.disconnect();
+  document.getElementById(SIDEBAR_ID)?.remove();
+  document.querySelectorAll(".rp-modal-bg").forEach((x) => x.remove());
+}
+
+const FONT_HREF = "https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@500;600;700;800&family=Instrument+Sans:wght@400;500;600&display=swap";
+
+const CSS = `
+#${PANEL_ID}, .rp-modal-bg, #rp-floattimer{
+  --paper:#F5F6F3; --sheet:#FDFDFB; --sheet-alt:#F5F6F8; --ink:#1C2230; --ink-2:#556072; --ink-3:#8A93A2;
+  --rule:#DCE0E6; --mline:#5F687A; --wm:rgba(28,34,48,.05); --dline:rgba(28,34,48,.035); --wm-mon:rgba(28,34,48,.28);
+  --chip-hover:#FFFFFF; --accent:#2D4CC2; --accent-soft:rgba(45,76,194,.10); --hl:rgba(255,212,59,.42);
+  --warn:#B4452C; --warn-soft:rgba(180,69,44,.10); --amber:#9A6A12; --amber-soft:rgba(232,170,40,.16);
+  --shadow:0 10px 30px rgba(28,34,48,.12); --gut:132px;
+  --display:"Big Shoulders Display","Arial Narrow","Roboto Condensed",sans-serif;
+  --body:"Instrument Sans",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+}
+@media (prefers-color-scheme: dark){
+  #${PANEL_ID}, .rp-modal-bg, #rp-floattimer{
+    --paper:#101318; --sheet:#161A21; --sheet-alt:#191E26; --ink:#E6E8EE; --ink-2:#A6AEBB; --ink-3:#6F7786;
+    --rule:#2A303A; --mline:#8E97A7; --wm:rgba(230,232,238,.05); --dline:rgba(230,232,238,.035); --wm-mon:rgba(230,232,238,.30);
+    --chip-hover:#1F242D; --accent:#93A6FF; --accent-soft:rgba(147,166,255,.14); --hl:rgba(255,205,60,.28);
+    --warn:#F08C74; --warn-soft:rgba(240,140,116,.12); --amber:#E8B85A; --amber-soft:rgba(232,184,90,.14); --shadow:0 10px 30px rgba(0,0,0,.45);
+  }
+}
+#${PANEL_ID}{position:fixed;inset:0;z-index:20;background:rgba(16,19,24,.38);display:flex;align-items:center;justify-content:center;outline:none}
+#${PANEL_ID} *{box-sizing:border-box}
+#${PANEL_ID} .rp-panel{background:var(--paper);color:var(--ink);font-family:var(--body);font-size:14px;line-height:1.4;width:min(1440px,96vw);height:92vh;border-radius:12px;box-shadow:var(--shadow);display:flex;flex-direction:column;overflow:hidden}
+:where(#${PANEL_ID}) button{font:inherit;color:inherit}
+#${PANEL_ID} :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* header */
+.rp-header{display:flex;flex-direction:column;align-items:stretch;gap:10px;padding:14px 22px 12px;border-bottom:1px solid var(--rule)}
+.rp-hrow{display:flex;align-items:center;gap:20px;height:56px;min-width:0}
+.rp-hrow .rp-titles{flex:1;min-width:0}
+.rp-hrow .rp-big{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rp-titles{display:flex;flex-direction:column;gap:2px;margin-right:auto;min-width:0}
+.rp-brand{font-size:11px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-3)}
+.rp-big{font-family:var(--display);font-weight:700;font-size:40px;line-height:.95;letter-spacing:.01em;margin:0;color:var(--ink)}
+.rp-big span{color:var(--ink-3);font-weight:500}
+.rp-controls{display:flex;align-items:center;gap:8px;flex-wrap:nowrap;min-height:40px}
+.rp-viewtabs{flex:none}
+.rp-seg{display:inline-flex;gap:2px;padding:2px;border:1px solid var(--rule);border-radius:999px;background:var(--sheet);margin-right:6px}
+.rp-seg .rp-pill{border-color:transparent;background:transparent}
+.rp-seg .rp-pill.rp-on{background:var(--ink);color:var(--paper)}
+.rp-pill{border:1px solid var(--rule);background:var(--sheet);padding:6px 12px;border-radius:999px;cursor:pointer;font-size:13px;font-weight:500;white-space:nowrap}
+.rp-pill:hover{border-color:var(--ink-3)}
+.rp-pill.rp-primary{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+.rp-pill.rp-icon{width:32px;padding:6px 0;text-align:center}
+.rp-pill.rp-tiny{padding:2px 9px;font-size:11.5px}
+.rp-runbar{display:flex;align-items:center;gap:8px;max-width:420px;padding:5px 6px 5px 12px;border-radius:999px;background:var(--amber-soft);color:var(--amber);font-size:13px;font-weight:500}
+.rp-runtext{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ink)}
+.rp-dot{width:8px;height:8px;border-radius:50%;background:var(--amber);flex:none;animation:rp-pulse 1.6s infinite}
+@keyframes rp-pulse{50%{opacity:.35}}
+.rp-link{background:none;border:none;color:var(--accent);cursor:pointer;padding:0;font-size:13px}
+.rp-link:hover{text-decoration:underline}
+
+/* layout */
+.rp-body{flex:1;min-height:0;display:flex}
+.rp-cols{display:flex;flex:1;min-height:0}
+.rp-left{width:320px;flex:none;border-right:1px solid var(--rule);padding:14px 14px 0;display:flex;flex-direction:column;min-height:0;background:var(--paper)}
+.rp-right{flex:1;min-width:0;padding:14px 22px}
+.rp-single{flex:1;min-width:0;padding:14px 22px 0;display:flex;flex-direction:column;min-height:0}
+.rp-scroll{overflow:auto;min-height:0;flex:1}
+.rp-colhead{font-size:10.5px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-3);margin:0 0 8px}
+.rp-colhead.rp-sub{margin-top:16px}
+
+/* tools */
+.rp-tools{display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap}
+.rp-filter{flex:1;min-width:140px;font:inherit;font-size:13px;color:var(--ink);background:var(--sheet);border:1px solid var(--rule);border-radius:999px;padding:6px 12px}
+.rp-filter:focus{outline:none;border-color:var(--accent)}
+.rp-toggle{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;color:var(--ink-2);cursor:pointer;user-select:none}
+.rp-toggle input{accent-color:var(--accent)}
+.rp-count{font-size:11px;font-weight:500;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.rp-empty{color:var(--ink-3);font-size:12.5px;padding:4px 6px}
+
+/* task rows */
+.rp-card{display:flex;align-items:flex-start;gap:9px;padding:4px 6px;border-radius:6px;border:1px solid transparent;cursor:grab;min-width:0;position:relative}
+.rp-card:hover{border-color:var(--rule);background:var(--chip-hover)}
+.rp-card.rp-dragging{opacity:.4}
+.rp-check{appearance:none;-webkit-appearance:none;flex:none;width:15px;height:15px;margin:2px 0 0;border:1.5px solid var(--ink-3);border-radius:4px;background:var(--sheet);cursor:pointer;display:grid;place-content:center}
+.rp-check:checked{background:var(--accent);border-color:var(--accent)}
+.rp-check:checked::after{content:"";width:7px;height:4px;border:2px solid var(--paper);border-top:0;border-right:0;transform:translateY(-1px) rotate(-45deg)}
+.rp-main{flex:1;min-width:0}
+.rp-text{overflow-wrap:anywhere;hyphens:auto;min-width:0}
+.rp-compact .rp-text{font-size:13px}
+.rp-card.rp-done .rp-text{text-decoration:line-through;text-decoration-color:var(--ink-3);color:var(--ink-3)}
+.rp-meta{display:flex;flex-wrap:wrap;gap:3px 8px;margin-top:1px;font-size:11px;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.rp-page{max-width:240px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.rp-chip{white-space:nowrap}
+.rp-chip.rp-overdue{color:var(--warn);font-weight:600}
+.rp-chip.rp-duetoday{color:var(--amber);font-weight:600}
+.rp-chip.rp-plan{color:var(--accent)}
+.rp-actions{display:none;gap:2px;position:absolute;right:4px;top:3px;padding:1px 2px;border-radius:6px;background:var(--chip-hover);box-shadow:-10px 0 10px var(--chip-hover)}
+.rp-card:hover .rp-actions{display:flex}
+.rp-act{border:1px solid transparent;background:none;color:var(--ink-2);padding:1px 6px;border-radius:999px;cursor:pointer;font-size:11.5px;font-weight:500;line-height:1.5}
+.rp-act:hover{color:var(--ink);border-color:var(--rule);background:var(--sheet)}
+.rp-bulk{margin-left:auto;border-color:var(--rule)}
+.rp-timer{flex:none;border:1px solid var(--rule);background:var(--sheet);border-radius:999px;padding:0 9px;height:22px;cursor:pointer;font-size:11px;color:var(--ink-2)}
+.rp-timer:hover{border-color:var(--ink-3);color:var(--ink)}
+.rp-timer.rp-running{background:var(--amber);border-color:var(--amber);color:var(--paper);font-weight:600}
+
+/* drop zones */
+.rp-zone{position:relative}
+.rp-zone.rp-over::after{content:"";position:absolute;inset:3px;border:2px dashed var(--accent);border-radius:6px;background:var(--accent-soft);z-index:3;pointer-events:none}
+.rp-zone-title{display:flex;align-items:center;gap:6px;font-size:10.5px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-3);padding:0 6px 4px}
+.rp-flat{margin-bottom:14px}
+.rp-ghost{font-size:9.5px;letter-spacing:.08em;color:var(--ink-3);border:1px solid var(--rule);border-radius:999px;padding:0 6px;font-weight:500}
+
+/* master column groups */
+.rp-group{margin-bottom:10px}
+.rp-group-title{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--ink-2);cursor:pointer;padding:4px 6px;user-select:none}
+
+/* master board */
+.rp-board{flex:1;min-height:0;display:flex;gap:14px;overflow-x:auto;padding-bottom:14px}
+.rp-bcol{flex:1 0 250px;max-width:360px;display:flex;flex-direction:column;min-height:0;background:var(--sheet);border:1px solid var(--rule);border-radius:10px;overflow:hidden}
+.rp-bhead{display:flex;align-items:baseline;gap:8px;padding:12px 14px 8px;font-family:var(--display);font-weight:700;font-size:22px;letter-spacing:.01em;border-bottom:1px solid var(--rule)}
+.rp-bhead .rp-count{font-family:var(--body);font-size:12px}
+.rp-bhead .rp-bulk{font-family:var(--body)}
+.rp-bcol-overdue .rp-bhead{color:var(--warn)}
+.rp-bcol-today .rp-bhead{color:var(--amber)}
+.rp-bcol-someday,.rp-bcol-stale{background:var(--sheet-alt)}
+.rp-bbody{padding:8px}
+.rp-bcol .rp-card{flex-wrap:wrap}
+.rp-bcol .rp-actions{position:static;box-shadow:none;background:none;flex-basis:100%;flex-wrap:wrap;padding:2px 0 0 22px}
+
+/* weeks calendar */
+.rp-weeks{padding:0 22px 40px;position:relative}
+.rp-dow{position:sticky;top:0;z-index:5;display:grid;grid-template-columns:var(--gut) 1fr;background:var(--paper);border-bottom:1px solid var(--rule);padding-top:10px}
+.rp-dow-g{display:flex;justify-content:flex-end;align-items:end;padding:0 14px 6px 0}
+.rp-dow-plans{font-size:10.5px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-3);padding:0 16px 6px;align-self:end}
+.rp-wrow{display:grid;grid-template-columns:var(--gut) 1fr}
+.rp-gut{display:flex;flex-direction:column;align-items:flex-end;gap:5px;padding:10px 14px 10px 0;text-align:right}
+.rp-wk{display:flex;align-items:baseline;gap:4px;line-height:1}
+.rp-wk small{font-size:10px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-3)}
+.rp-wk b{font-family:var(--display);font-weight:600;font-size:30px;color:var(--ink-2);font-variant-numeric:tabular-nums}
+.rp-strip{display:grid;grid-template-columns:repeat(7,1fr);width:112px;font-size:10px;font-variant-numeric:tabular-nums;color:var(--ink-2);text-align:center}
+.rp-strip i{font-style:normal;padding:1px 0;border-radius:3px}
+.rp-strip i.rp-o{color:var(--ink-3);opacity:.6}
+.rp-strip i.rp-t{background:var(--accent);color:var(--paper);opacity:1}
+.rp-dowl{font-size:9.5px;font-weight:600;color:var(--ink-3)}
+.rp-nowtag{font-size:10px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--accent)}
+.rp-current .rp-wk b{color:var(--accent)}
+.rp-box{position:relative;min-height:104px;border-inline:1px solid var(--rule);background:var(--sheet)}
+.rp-wrow:last-child .rp-box{border-bottom:1px solid var(--rule)}
+.rp-current .rp-box::before{content:"";position:absolute;left:-1px;top:0;bottom:0;width:3px;background:var(--accent);z-index:2}
+.rp-grid{position:absolute;inset:0;display:grid;grid-template-columns:repeat(7,1fr);pointer-events:none}
+.rp-cell{position:relative;background:var(--sheet);box-shadow:inset 0 1px 0 var(--rule);overflow:hidden}
+.rp-cell.rp-alt{background:var(--sheet-alt)}
+.rp-cell.rp-mt{box-shadow:inset 0 2px 0 var(--mline)}
+.rp-cell.rp-ml{box-shadow:inset 0 1px 0 var(--rule),inset 2px 0 0 var(--mline)}
+.rp-cell.rp-mt.rp-ml{box-shadow:inset 0 2px 0 var(--mline),inset 2px 0 0 var(--mline)}
+.rp-cell+.rp-cell:not(.rp-ml)::before{content:"";position:absolute;left:0;top:0;bottom:0;width:1px;background:var(--dline)}
+.rp-wmnum{position:absolute;right:9px;bottom:4px;font-family:var(--display);font-weight:800;font-size:50px;line-height:.8;color:var(--wm);font-variant-numeric:tabular-nums}
+.rp-wmmon{position:absolute;right:10px;bottom:48px;font-size:10px;font-weight:600;letter-spacing:.16em;text-transform:uppercase;color:var(--wm-mon)}
+.rp-cell.rp-today .rp-wmnum{color:var(--wm-mon);background:linear-gradient(transparent 38%,var(--hl) 38%,var(--hl) 88%,transparent 88%);padding:0 3px}
+.rp-tasks{position:relative;z-index:1;display:flex;flex-direction:column;gap:1px;padding:10px 14px 12px;max-width:600px}
+.rp-add{width:100%;font:inherit;font-size:13px;color:var(--ink);background:transparent;border:1px dashed transparent;border-radius:6px;padding:4px 6px 4px 30px}
+.rp-add::placeholder{color:var(--ink-3)}
+.rp-wrow:hover .rp-add{border-color:var(--rule)}
+.rp-add:focus{outline:none;border:1px solid var(--accent);background:var(--chip-hover)}
+.rp-mrow .rp-gut{padding-top:16px}
+.rp-mbig{font-family:var(--display);font-weight:800;font-size:34px;line-height:.9;letter-spacing:.02em;text-transform:uppercase;color:var(--ink)}
+.rp-gsmall{font-size:10px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-3)}
+.rp-mrow .rp-box{min-height:72px;background:var(--paper);border-top:2px solid var(--mline);background-image:repeating-linear-gradient(135deg,transparent 0 9px,var(--dline) 9px 10px)}
+.rp-mlabel{position:absolute;right:14px;top:10px;font-family:var(--display);font-weight:700;font-size:15px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);pointer-events:none}
+.rp-mnow .rp-mbig{color:var(--accent)}
+
+/* days */
+.rp-days{display:flex;gap:10px;align-items:flex-start;padding:14px 22px}
+.rp-dcol{flex:1;min-width:120px;background:var(--sheet);border:1px solid var(--rule);border-radius:10px;padding:0 6px 8px;min-height:100%;position:relative}
+.rp-dcol.rp-alt{background:var(--sheet-alt)}
+.rp-dcol.rp-istoday{border-color:var(--accent);box-shadow:inset 0 3px 0 var(--accent)}
+.rp-dhead{display:flex;align-items:baseline;gap:6px;padding:10px 6px 8px;cursor:pointer;border-bottom:1px solid var(--rule);margin-bottom:8px}
+.rp-ddow{font-size:10.5px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-3)}
+.rp-dnum{font-family:var(--display);font-weight:800;font-size:34px;line-height:.85;color:var(--ink-2);margin-left:auto;font-variant-numeric:tabular-nums}
+.rp-dmon{font-size:10px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-3)}
+.rp-istoday .rp-dnum{color:var(--ink);background:linear-gradient(transparent 40%,var(--hl) 40%,var(--hl) 90%,transparent 90%);padding:0 3px}
+.rp-dhead:hover .rp-ddow{color:var(--accent)}
+.rp-section{padding:4px 0 6px;border-radius:6px;min-height:34px}
+.rp-section + .rp-section{border-top:1px dashed var(--rule);padding-top:8px}
+.rp-section .rp-zone-title{letter-spacing:.04em;text-transform:none;font-size:11.5px;color:var(--ink-2)}
+
+/* today */
+.rp-dayright{max-width:860px}
+.rp-addday{margin-bottom:14px;border:1px solid var(--rule)!important;background:var(--sheet);border-radius:999px;padding:7px 14px}
+.rp-dayright .rp-section{background:var(--sheet);border:1px solid var(--rule);border-radius:10px;padding:10px 8px 8px;margin-bottom:12px}
+.rp-dayright .rp-section + .rp-section{border-top:1px solid var(--rule)}
+.rp-dayright .rp-section .rp-zone-title{font-family:var(--display);font-size:19px;font-weight:700;letter-spacing:.01em;color:var(--ink);padding-bottom:6px}
+.rp-dayright .rp-text{font-size:14.5px}
+.rp-foot{margin:6px 0 20px}
+
+/* miller columns */
+.rp-miller{flex:1;min-height:0;display:flex;overflow-x:auto;gap:0;padding-bottom:12px}
+.rp-plus{font-size:17px;line-height:1}
+.rp-mcol{flex:none;width:320px;display:flex;flex-direction:column;min-height:0;padding:0 16px 0 0;margin-right:16px;border-right:1px solid var(--rule)}
+.rp-mcol:last-child{border-right:none}
+.rp-mcol .rp-colhead{padding:0 4px;min-height:16px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.rp-mitem{display:flex;align-items:center;gap:12px;padding:12px 14px;margin-bottom:8px;border-radius:10px;background:var(--sheet);border:1px solid var(--rule);cursor:pointer;font-size:15px;user-select:none;transition:background .1s}
+.rp-mitem:hover{border-color:var(--ink-3)}
+.rp-mitem .rp-ico{width:20px;height:20px;flex:none;fill:none;stroke:var(--ink-3);stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round}
+.rp-mlab{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rp-mcount{font-size:12px;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.rp-chev{width:16px;height:16px;flex:none;fill:none;stroke:var(--ink-3);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.rp-mitem.rp-sel{background:var(--accent);border-color:var(--accent);color:var(--paper)}
+.rp-mitem.rp-sel .rp-ico,.rp-mitem.rp-sel .rp-chev{stroke:var(--paper)}
+.rp-mitem.rp-sel .rp-mcount{color:var(--paper);opacity:.8}
+.rp-mcol:not(.rp-active) .rp-mitem.rp-sel{background:var(--accent-soft);border-color:var(--accent);color:var(--ink)}
+.rp-mcol:not(.rp-active) .rp-mitem.rp-sel .rp-ico,.rp-mcol:not(.rp-active) .rp-mitem.rp-sel .rp-chev{stroke:var(--accent)}
+.rp-mcol:not(.rp-active) .rp-mitem.rp-sel .rp-mcount{color:var(--accent)}
+.rp-mitem.rp-over::after{inset:-1px;border-radius:10px}
+.rp-mtask{padding:10px 12px;margin-bottom:8px;border-radius:10px;background:var(--sheet);border:1px solid var(--rule);cursor:pointer}
+.rp-mtask .rp-text{font-size:14.5px}
+.rp-mtask.rp-sel{border-color:var(--accent);box-shadow:inset 3px 0 0 var(--accent);background:var(--chip-hover)}
+.rp-mfoot{display:flex;gap:4px;justify-content:center;padding:4px 0 10px}
+.rp-mbtn{display:inline-flex;align-items:center;gap:6px;border:none;background:none;color:var(--ink-3);font-size:13.5px;font-weight:500;padding:6px 10px;border-radius:999px;cursor:pointer}
+.rp-mbtn:hover{color:var(--ink);background:var(--sheet)}
+.rp-mbtn .rp-ico{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}
+.rp-madd{width:100%;font:inherit;font-size:14px;color:var(--ink);background:var(--sheet);border:1px solid var(--accent);border-radius:10px;padding:10px 12px;outline:none}
+.rp-mdetail{width:380px}
+.rp-detail{display:block;cursor:default;background:var(--sheet);border:1px solid var(--rule);border-radius:12px;padding:16px 18px}
+.rp-detail:hover{background:var(--sheet)}
+.rp-dtitle{display:flex;gap:10px;align-items:flex-start;font-family:var(--display);font-weight:700;font-size:22px;line-height:1.1;margin-bottom:12px}
+.rp-dtitle .rp-check{margin-top:5px}
+.rp-dl{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin:0 0 14px;font-size:13px}
+.rp-dl dt{font-size:10.5px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-3);padding-top:2px}
+.rp-dl dd{margin:0;color:var(--ink)}
+.rp-dbtns{display:flex;flex-wrap:wrap;gap:6px}
+.rp-hint{font-size:12px;color:var(--ink-3);margin-left:auto}
+.rp-seg-sm .rp-pill{padding:4px 12px;font-size:12.5px}
+.rp-setup{max-width:620px;margin:40px auto;background:var(--sheet);border:1px solid var(--rule);border-radius:12px;padding:22px 26px;line-height:1.55}
+.rp-setup .rp-primary,.rp-row .rp-primary{background:var(--ink);color:var(--paper);border:1px solid var(--ink);padding:7px 16px;border-radius:999px;cursor:pointer;font:inherit}
+.rp-crumbs{font-size:12.5px;color:var(--ink-3);margin:0 2px 8px;display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.rp-crumb{cursor:pointer;color:var(--accent)}
+.rp-crumb:last-child{color:var(--ink);font-weight:600;cursor:default}
+.rp-left .rp-mitem{padding:8px 10px;margin-bottom:6px;font-size:13.5px}
+.rp-left .rp-mitem .rp-ico{width:16px;height:16px}
+.rp-sub-gap{height:8px}
+.rp-nodelist{display:flex;flex-direction:column;max-height:60vh;overflow:auto;min-width:320px}
+.rp-nodepick{display:flex;align-items:center;gap:8px;border:none;background:none;text-align:left;padding:7px 12px;border-radius:8px;cursor:pointer;font:inherit;color:var(--ink)}
+.rp-nodepick:hover{background:var(--accent-soft)}
+.rp-nodepick .rp-ico{width:16px;height:16px;fill:none;stroke:var(--ink-3);stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round}
+
+
+/* v0.4 additions */
+.rp-topbtn svg{display:block}
+.rp-left{width:340px}
+.rp-sidetabs{margin:0 0 12px;align-self:flex-start}
+.rp-hintline{font-size:11.5px;color:var(--ink-3);margin:0 4px 8px}
+.rp-group-title .rp-gchev{display:inline-flex;transition:transform .12s}
+.rp-gchev .rp-chev{width:13px;height:13px}
+.rp-gchev.rp-down,.rp-tog.rp-down{transform:rotate(90deg)}
+.rp-gbody{padding-left:4px}
+.rp-tog{border:none;background:none;padding:0;width:18px;height:18px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none;transition:transform .12s}
+.rp-tog .rp-chev{width:13px;height:13px}
+.rp-trow{display:flex;align-items:center;gap:7px;padding:6px 8px;border-radius:8px;cursor:grab;font-size:13.5px;font-weight:500;user-select:none}
+.rp-trow:hover{background:var(--sheet)}
+.rp-trow .rp-ico{width:16px;height:16px;flex:none;fill:none;stroke:var(--ink-3);stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round}
+.rp-tbody{margin-left:18px;border-left:1px solid var(--rule);padding-left:6px;margin-bottom:4px}
+.rp-plabel{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rp-proj{border:1px solid var(--rule);border-radius:8px;background:var(--sheet);margin:2px 0 4px;cursor:grab}
+.rp-phead{display:flex;align-items:center;gap:7px;padding:5px 8px;font-size:13px;font-weight:600}
+.rp-phead .rp-ico{width:15px;height:15px;flex:none;fill:none;stroke:var(--accent);stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}
+.rp-proj.rp-open .rp-tog{transform:rotate(90deg)}
+.rp-pbody{padding:0 6px 6px 22px}
+.rp-pact{opacity:0}
+.rp-proj:hover .rp-pact{opacity:1}
+.rp-pernav{display:flex;align-items:center;gap:8px;margin:0 0 10px;font-size:13px;color:var(--ink-2)}
+.rp-pernav span{flex:1;text-align:center}
+.rp-stime{font-weight:600;font-variant-numeric:tabular-nums;margin-right:4px;white-space:nowrap}
+.rp-days .rp-section .rp-zone-title{display:block}
+.rp-days .rp-section .rp-zone-title .rp-stime{display:block;font-size:10.5px;color:var(--ink-3)}
+.rp-days .rp-section .rp-zone-title .rp-count{float:right}
+.rp-ghostsec .rp-zone-title{color:var(--ink-3)!important;font-style:italic}
+.rp-ghostsec .rp-empty{opacity:.6}
+
+/* months */
+.rp-months{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));grid-auto-rows:max-content;gap:14px;align-content:start;padding:14px 22px 30px}
+.rp-mcard{background:var(--sheet);border:1px solid var(--rule);border-radius:12px;padding:14px 14px 10px;min-height:190px;display:flex;flex-direction:column}
+.rp-mcard.rp-alt{background:var(--sheet-alt)}
+.rp-mcard.rp-past{opacity:.55}
+.rp-mcard.rp-mnow{border-color:var(--accent);box-shadow:inset 0 3px 0 var(--accent)}
+.rp-mchead{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:8px}
+.rp-mcname{font-family:var(--display);font-weight:800;font-size:30px;line-height:.95;text-transform:uppercase;letter-spacing:.02em}
+.rp-mnow .rp-mcname{color:var(--accent)}
+.rp-mini{display:grid;grid-template-columns:repeat(7,14px);gap:1px;font-size:8.5px;color:var(--ink-3);text-align:center;font-variant-numeric:tabular-nums}
+.rp-mini i{font-style:normal;line-height:13px;border-radius:2px}
+.rp-mini i.rp-o{opacity:.35}
+.rp-mini i.rp-t{background:var(--accent);color:var(--paper)}
+.rp-mini i.rp-mmh{font-weight:600}
+.rp-mcbody{flex:none}
+.rp-mcbody .rp-add{padding-left:8px}
+.rp-mcard:hover .rp-add{border-color:var(--rule)}
+.rp-mbig{cursor:pointer}
+
+/* schedule */
+.rp-sched{padding-bottom:0}
+.rp-schbar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.rp-colhead.rp-inline{margin:0 4px 0 0}
+.rp-select{font:inherit;font-size:13px;color:var(--ink);background:var(--sheet);border:1px solid var(--rule);border-radius:999px;padding:4px 10px;max-width:220px}
+.rp-vsep{width:1px;height:20px;background:var(--rule);margin:0 6px}
+.rp-schnote{font-size:12px;color:var(--ink-3);margin:-4px 0 8px}
+.rp-pill[disabled]{opacity:.45;cursor:default}
+.rp-sgrid-head,.rp-sgrid{display:grid;grid-template-columns:56px repeat(7,1fr)}
+.rp-sgrid-head{border-bottom:1px solid var(--rule)}
+.rp-shead{display:flex;align-items:baseline;justify-content:center;gap:6px;padding:4px 0 6px;cursor:pointer}
+.rp-shead .rp-dnum{margin:0;font-size:26px}
+.rp-shead.rp-istoday .rp-dnum{color:var(--ink);background:linear-gradient(transparent 40%,var(--hl) 40%,var(--hl) 90%,transparent 90%);padding:0 3px}
+.rp-untimed{min-height:30px}
+.rp-untimed .rp-sgut span{font-size:9.5px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-3)}
+.rp-sgut{display:flex;align-items:center;justify-content:flex-end;padding-right:8px}
+.rp-ucell{display:flex;flex-wrap:wrap;gap:3px;padding:4px;border-left:1px solid var(--rule)}
+.rp-uchip{font-size:11.5px;padding:1px 8px;border-radius:999px;background:var(--accent-soft);color:var(--accent);cursor:pointer}
+.rp-uchip b{font-weight:600}
+.rp-sbody{flex:1;min-height:0;border-bottom:1px solid var(--rule)}
+.rp-sgrid{position:relative}
+.rp-hours{display:block;padding:0}
+.rp-hour{position:relative;text-align:right;padding-right:8px}
+.rp-hour span{position:relative;top:-7px;font-size:10.5px;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.rp-scol{position:relative;border-left:1px solid var(--rule);background-image:repeating-linear-gradient(to bottom,var(--rule) 0 1px,transparent 1px 60px),repeating-linear-gradient(to bottom,transparent 0 30px,var(--dline) 30px 31px,transparent 31px 60px);cursor:crosshair}
+.rp-scol.rp-istoday{background-color:var(--accent-soft)}
+.rp-tb{position:absolute;left:3px;right:3px;border-radius:7px;background:var(--sheet);border:1px solid var(--accent);border-left:4px solid var(--accent);padding:3px 7px;overflow:hidden;cursor:grab;box-shadow:0 1px 2px rgba(28,34,48,.08);font-size:12px;line-height:1.25;user-select:none;touch-action:none}
+.rp-tb.rp-dragging{opacity:.85;box-shadow:var(--shadow);z-index:5;cursor:grabbing}
+.rp-tbtime{font-size:10.5px;color:var(--accent);font-weight:600;font-variant-numeric:tabular-nums}
+.rp-tbname{font-weight:600;color:var(--ink);overflow:hidden;text-overflow:ellipsis}
+.rp-tbn{font-size:10.5px;color:var(--ink-3)}
+.rp-tb.rp-short{display:flex;gap:6px;align-items:baseline}
+.rp-tbresize{position:absolute;left:0;right:0;bottom:0;height:7px;cursor:ns-resize}
+.rp-scol .rp-ghosttb{pointer-events:none}
+.rp-ghosttb{border-style:dashed;border-color:var(--rule);border-left-color:var(--rule);background:transparent;cursor:default;opacity:.8}
+.rp-ghosttb .rp-tbtime,.rp-ghosttb .rp-tbname{color:var(--ink-3)}
+.rp-uchip.rp-ghosttb{border:1px dashed var(--rule);background:none;color:var(--ink-3)}
+.rp-newtb{background:var(--accent-soft);border-style:dashed;cursor:crosshair}
+.rp-nowline{position:absolute;left:0;right:0;height:2px;background:var(--warn);z-index:4;pointer-events:none}
+.rp-nowline::before{content:"";position:absolute;left:-4px;top:-3px;width:8px;height:8px;border-radius:50%;background:var(--warn)}
+.rp-wide{flex:1;min-width:260px;border-radius:8px}
+.rp-row .rp-danger{color:var(--warn);border-color:var(--warn)}
+
+/* v0.5: already planned at this stage */
+.rp-dim{opacity:.42}
+.rp-dim:hover{opacity:.75}
+.rp-proj.rp-dim{opacity:1}
+.rp-proj.rp-dim>.rp-phead{opacity:.42}
+.rp-trow.rp-dim .rp-plabel{text-decoration:line-through;text-decoration-color:var(--ink-3)}
+.rp-mhidden{font-size:11.5px;color:var(--ink-3);padding:2px 6px 4px}
+
+
+/* v0.7: context */
+#${PANEL_ID}.rp-beside{background:rgba(16,19,24,.18)}
+#${PANEL_ID} .rp-panel{width:min(1440px,calc(100% - 40px))}
+.rp-ctxbtn{display:inline-flex;align-items:center;gap:3px;margin-left:6px;border:1px solid var(--rule);background:var(--sheet);border-radius:999px;padding:0 6px;height:18px;vertical-align:1px;cursor:pointer;color:var(--ink-3);font-size:10.5px;font-weight:600}
+.rp-ctxbtn:hover{color:var(--accent);border-color:var(--accent)}
+.rp-noteico{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.rp-subs{font-variant-numeric:tabular-nums}
+.rp-ctx{width:min(640px,80vw)}
+.rp-ccrumbs{font-size:12px;margin-bottom:12px}
+.rp-ccrumbs .rp-sep{margin:0 2px}
+.rp-cbody{border-left:1px solid var(--rule);padding-left:12px;margin:4px 0 12px 6px;max-height:55vh;overflow:auto}
+.rp-cparent{margin-bottom:2px}
+.rp-cline{display:flex;gap:8px;align-items:flex-start;padding:3px 6px;border-radius:6px;font-size:14px;line-height:1.4}
+.rp-cline.rp-cself{background:var(--hl);font-weight:600}
+.rp-cdoneline span:last-child{color:var(--ink-3);text-decoration:line-through}
+.rp-cdot{flex:none;width:5px;height:5px;border-radius:50%;background:var(--ink-3);margin:8px 5px 0}
+.rp-cbox{flex:none;width:13px;height:13px;border:1.5px solid var(--ink-3);border-radius:3px;margin-top:3px;font-size:9px;line-height:11px;text-align:center;color:var(--paper)}
+.rp-cbox.rp-cdone{background:var(--accent);border-color:var(--accent)}
+.rp-ckids{margin-left:22px;border-left:1px dashed var(--rule);padding-left:6px}
+.rp-cmore{font-size:11.5px;color:var(--ink-3);padding:4px 6px}
+
+/* v0.8 */
+.rp-hastimer .rp-actions{position:static;box-shadow:none;background:none;padding:0;align-self:center}
+.rp-banner{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 22px;background:var(--accent-soft);color:var(--ink);font-size:13px;border-bottom:1px solid var(--rule)}
+
+.rp-undo[disabled]{opacity:.4;cursor:default}
+.rp-panel{position:relative}
+.rp-toast{position:absolute;left:50%;bottom:36px;font-family:var(--body);transform:translateX(-50%);background:var(--ink);color:var(--paper);padding:8px 16px;border-radius:999px;font-size:13px;box-shadow:var(--shadow);z-index:10}
+
+/* v0.11 experimental: Process mode */
+.rp-process .rp-tools{margin-bottom:14px}
+.rp-pbar{flex:0 0 160px;height:6px;border-radius:999px;background:var(--rule);overflow:hidden}
+.rp-pbar i{display:block;height:100%;background:var(--accent)}
+.rp-pgroup{background:var(--sheet);border:1px solid var(--rule);border-radius:10px;padding:10px 14px;margin-bottom:10px}
+.rp-pghead{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.rp-pgname{font-family:var(--display);font-weight:700;font-size:19px}
+.rp-pgtasks{margin-top:6px;padding-left:2px}
+.rp-pgtask{font-size:13px;color:var(--ink-2);padding:1px 0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.rp-pgtask::before{content:"☐ ";color:var(--ink-3)}
+.rp-pgmore{color:var(--ink-3)}
+.rp-pgmore::before{content:""}
+.rp-pcard{max-width:820px;margin:0 auto;background:var(--sheet);border:1px solid var(--rule);border-radius:14px;padding:24px 28px}
+.rp-ptitle{font-family:var(--display);font-weight:700;font-size:32px;line-height:1.05}
+.rp-pmeta{font-size:12.5px;color:var(--ink-3);margin:6px 0 16px}
+.rp-pctx{background:var(--paper);border:1px solid var(--rule);border-radius:10px;padding:12px 14px;margin-bottom:18px}
+.rp-pctx .rp-cbody{max-height:34vh}
+.rp-pkeys{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px}
+.rp-pkey{display:flex;align-items:center;gap:10px;border:1px solid var(--rule);background:var(--paper);border-radius:10px;padding:9px 12px;cursor:pointer;font:inherit;font-size:14px;color:var(--ink);text-align:left}
+.rp-pkey:hover{border-color:var(--accent);background:var(--accent-soft)}
+.rp-pkey kbd{font-family:var(--body);font-size:11px;font-weight:600;min-width:22px;text-align:center;padding:2px 5px;border:1px solid var(--rule);border-bottom-width:2px;border-radius:5px;background:var(--sheet);color:var(--ink-2)}
+.rp-pskip{color:var(--ink-2)}
+.rp-pdone{text-align:center;padding:60px 0;font-family:var(--display);font-size:26px;font-weight:700;color:var(--ink-2)}
+
+/* v0.12: projects & milestones */
+.rp-ncheck{margin:0 -2px 0 0}
+.rp-mitem.rp-sel .rp-ncheck{border-color:var(--paper)}
+.rp-ndue{font-size:11px;margin-right:4px}
+.rp-mitem.rp-sel .rp-ndue{color:var(--paper)}
+
+/* v0.13: time blocks from Today */
+.rp-addblock{display:block;width:100%;border:1px dashed var(--rule);background:transparent;border-radius:10px;padding:10px;color:var(--ink-3);font:inherit;font-size:13.5px;cursor:pointer;margin:2px 0 12px}
+.rp-addblock:hover{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
+.rp-secedit{margin-left:auto;font-family:var(--body);opacity:0}
+.rp-section:hover .rp-secedit{opacity:1}
+
+/* v0.14: time-block colors (light / dark) */
+.rp-c-blue{--tbg:#E9EDFA;--tbd:#2D4CC2;--tink:#1F3690}
+.rp-c-teal{--tbg:#E2F2EE;--tbd:#1F8A73;--tink:#14614F}
+.rp-c-green{--tbg:#E9F1E2;--tbd:#4E8A2B;--tink:#355F1D}
+.rp-c-amber{--tbg:#FBF1DE;--tbd:#B57610;--tink:#7D500A}
+.rp-c-coral{--tbg:#FBEAE4;--tbd:#C4532E;--tink:#8A3519}
+.rp-c-rose{--tbg:#F9E9F0;--tbd:#B6436E;--tink:#7E2A4B}
+.rp-c-violet{--tbg:#EFECFB;--tbd:#6B57C9;--tink:#46388F}
+.rp-c-slate{--tbg:#ECEEF1;--tbd:#5F687A;--tink:#3A4150}
+@media (prefers-color-scheme: dark){
+  .rp-c-blue{--tbg:#1E2640;--tbd:#93A6FF;--tink:#CDD6FF}
+  .rp-c-teal{--tbg:#15302A;--tbd:#5FD0B5;--tink:#BCEDE0}
+  .rp-c-green{--tbg:#1E2B17;--tbd:#9CCB6F;--tink:#D4EAC0}
+  .rp-c-amber{--tbg:#33270F;--tbd:#EBB55A;--tink:#F6DFB2}
+  .rp-c-coral{--tbg:#3A1F17;--tbd:#F08C74;--tink:#F9CCBF}
+  .rp-c-rose{--tbg:#36192A;--tbd:#EC8DB2;--tink:#F7CDDE}
+  .rp-c-violet{--tbg:#251F3D;--tbd:#A99BF2;--tink:#DBD4FC}
+  .rp-c-slate{--tbg:#20252D;--tbd:#A6AEBB;--tink:#D7DCE4}
+}
+.rp-tb[class*="rp-c-"]{background:var(--tbg);border-color:var(--tbd)}
+.rp-tb[class*="rp-c-"] .rp-tbtime{color:var(--tbd)}
+.rp-tb[class*="rp-c-"] .rp-tbname{color:var(--tink)}
+.rp-tb.rp-ghosttb[class*="rp-c-"]{background:transparent;border-color:var(--tbd);opacity:.55}
+.rp-uchip[class*="rp-c-"]{background:var(--tbg);color:var(--tink)}
+.rp-section[class*="rp-c-"]{box-shadow:inset 4px 0 0 var(--tbd)}
+.rp-dayright .rp-section[class*="rp-c-"]{background:linear-gradient(90deg,var(--tbg),var(--sheet) 55%)}
+.rp-section[class*="rp-c-"] .rp-zone-title,.rp-section[class*="rp-c-"] .rp-stime{color:var(--tink)!important}
+.rp-days .rp-section[class*="rp-c-"]{padding-left:8px}
+.rp-swatches{flex-wrap:wrap;gap:6px}
+.rp-swatch{width:24px;height:24px;border-radius:50%!important;padding:0!important;border:2px solid transparent!important;background:var(--tbg,var(--paper))!important;box-shadow:inset 0 0 0 6px var(--tbd,transparent);cursor:pointer;font-size:11px;color:var(--ink-3)}
+.rp-swatch.rp-on{border-color:var(--ink)!important}
+/* timer stays put on the right */
+.rp-timer{width:64px;text-align:center;padding:0}
+.rp-card .rp-timer{margin-left:auto;align-self:center}
+/* sidebar link */
+#rp-sidebar-link .rp-sbicon{display:inline-flex;width:16px;height:16px;margin-right:8px;vertical-align:-3px}
+#rp-sidebar-link .rp-sbicon svg{width:16px;height:16px}
+
+/* v0.15: node menu + floating timer */
+.rp-nmenu{flex:none;border:none;background:none;color:var(--ink-3);font-size:15px;line-height:1;padding:0 4px;cursor:pointer;border-radius:4px;opacity:0}
+.rp-mitem:hover .rp-nmenu,.rp-mitem.rp-sel .rp-nmenu{opacity:1}
+.rp-nmenu:hover{color:var(--ink);background:var(--accent-soft)}
+.rp-typepick button{display:inline-flex;align-items:center;gap:6px}
+.rp-typepick button.rp-on{border-color:var(--accent)!important;color:var(--accent)!important;background:var(--accent-soft)!important}
+.rp-typepick .rp-ico{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+#rp-floattimer{position:fixed;right:18px;bottom:18px;z-index:30;display:flex;align-items:center;gap:8px;max-width:380px;padding:6px 6px 6px 12px;border-radius:999px;
+  background:var(--sheet);border:1px solid var(--amber);color:var(--amber);box-shadow:var(--shadow);font:500 13px/1.2 var(--body);cursor:pointer}
+#rp-floattimer .rp-runtext{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ink)}
+#rp-floattimer button{border:1px solid var(--rule);background:var(--sheet);color:var(--ink-2);border-radius:999px;padding:3px 10px;font:500 12px var(--body);cursor:pointer}
+#rp-floattimer button:hover{border-color:var(--warn);color:var(--warn)}
+
+/* v0.16: actions float over the text instead of pushing it */
+.rp-hastimer .rp-actions{position:absolute;right:78px;top:50%;transform:translateY(-50%);box-shadow:-10px 0 10px var(--chip-hover);background:var(--chip-hover);padding:1px 2px;align-self:auto}
+.rp-bcol .rp-card{flex-wrap:nowrap}
+.rp-bcol .rp-actions{position:absolute;right:4px;top:3px;flex-basis:auto;flex-wrap:nowrap;padding:1px 2px;background:var(--chip-hover);box-shadow:-10px 0 10px var(--chip-hover)}
+/* due markers */
+.rp-pill.rp-dueon{border-color:var(--warn);color:var(--warn);background:var(--warn-soft)}
+.rp-duemk{display:inline-block;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:10.5px;line-height:15px;padding:0 5px;border-radius:4px;
+  background:var(--warn-soft);color:var(--warn);pointer-events:auto;cursor:default}
+.rp-duemk-task{background:var(--sheet);border:1px solid var(--warn-soft);border-left:3px solid var(--warn);color:var(--ink)}
+.rp-duemore{color:var(--ink-3);background:transparent}
+.rp-cdue{position:absolute;top:4px;left:4px;right:4px;display:flex;flex-direction:column;align-items:flex-end;gap:2px;z-index:1}
+.rp-strip i.rp-hasdue,.rp-mini i.rp-hasdue{box-shadow:inset 0 -2px 0 var(--warn);color:var(--warn);font-weight:600}
+.rp-mini i.rp-hasdue{pointer-events:auto;cursor:default}
+.rp-mcdue{display:flex;flex-wrap:wrap;gap:3px;padding:0 14px 6px}
+.rp-ucell .rp-duemk{max-width:100%}
+/* plan calendar in the task detail */
+.rp-pcal{margin:6px 0 10px;padding:8px 10px;border:1px solid var(--rule);border-radius:8px;width:max-content;background:var(--sheet)}
+.rp-pchead{display:flex;align-items:center;gap:4px;margin-bottom:4px}
+.rp-pcmonth{flex:1;border:none;background:none;font:600 13px var(--body);color:var(--ink);cursor:pointer;border-radius:5px;padding:3px 6px}
+.rp-pcmonth:hover,.rp-pcal button:hover{background:var(--accent-soft);color:var(--accent)}
+.rp-pcnav{border:none;background:none;color:var(--ink-2);cursor:pointer;width:24px;height:24px;border-radius:5px}
+.rp-pcrow{display:grid;grid-template-columns:30px repeat(7,26px);gap:2px}
+.rp-pcrow i{font-style:normal;font-size:10px;color:var(--ink-3);text-align:center;line-height:18px}
+.rp-pcrow button{height:24px;border:none;background:none;border-radius:5px;font:12px var(--body);color:var(--ink);cursor:pointer;font-variant-numeric:tabular-nums;padding:0}
+.rp-pcrow button.rp-o{color:var(--ink-3)}
+.rp-pcrow button.rp-past{opacity:.45}
+.rp-pcrow button.rp-t{box-shadow:inset 0 0 0 1px var(--accent)}
+.rp-pcal button.rp-on{background:var(--accent);color:var(--paper)}
+.rp-pcwk{color:var(--ink-3)!important;font-size:10.5px!important;border-right:1px solid var(--rule)!important;border-radius:5px 0 0 5px!important}
+.rp-pcwk.rp-on{color:var(--paper)!important}
+
+.rp-mitem .rp-mlab{min-width:70px}
+.rp-mitem .rp-ndue{flex:none}
+.rp-mitem{position:relative}
+.rp-nmenu{position:absolute;right:28px;top:50%;transform:translateY(-50%);background:var(--sheet);box-shadow:-8px 0 8px var(--sheet)}
+.rp-mitem.rp-sel .rp-nmenu{opacity:0;background:var(--accent);color:var(--paper);box-shadow:-8px 0 8px var(--accent)}
+.rp-mcol:not(.rp-active) .rp-mitem.rp-sel .rp-nmenu{background:var(--accent-soft)}
+.rp-mitem:hover .rp-nmenu{opacity:1}
+
+.rp-wdue{position:relative;z-index:1;display:grid;grid-template-columns:repeat(7,1fr);pointer-events:none}
+.rp-wduecell{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:4px 4px 0;min-width:0}
+
+/* v0.17 */
+.rp-planbtn{border:1px dashed var(--rule);background:none;border-radius:6px;padding:2px 8px;font:inherit;color:var(--accent);cursor:pointer}
+.rp-planbtn:hover{border-color:var(--accent);background:var(--accent-soft)}
+.rp-pcal button.rp-soft{background:var(--accent-soft);color:var(--accent)}
+.rp-pcal button:disabled{cursor:default;opacity:.35}
+.rp-pcal button:disabled:hover{background:none;color:inherit}
+.rp-modal:has(.rp-pcal){width:330px;max-width:330px}
+.rp-modal .rp-pcal{width:auto;margin:4px 0 8px;border:none;padding:0}
+.rp-modal .rp-pcrow{grid-template-columns:30px repeat(7,1fr)}
+.rp-tabcount{display:inline-block;min-width:16px;padding:0 4px;border-radius:8px;background:var(--warn-soft);color:var(--warn);font-size:10.5px;line-height:15px;margin-left:3px}
+.rp-chip.rp-lb{color:var(--warn)}
+
+.rp-pill.rp-danger{color:var(--warn);border-color:var(--warn-soft)}
+.rp-pill.rp-danger:hover{background:var(--warn-soft);border-color:var(--warn)}
+.rp-row .rp-primary.rp-dangerbtn{background:var(--warn);border-color:var(--warn);color:#fff}
+
+.rp-ddue{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:2px 6px 6px;min-width:0;box-sizing:border-box;overflow:hidden;contain:inline-size}
+.rp-ddue .rp-duemk{max-width:100%;box-sizing:border-box}
+
+/* v0.27: edit in place, task popup */
+.rp-text,.rp-dtext{cursor:text}
+.rp-mtask:not(.rp-sel) .rp-text{cursor:inherit}
+.rp-edit{display:block;width:100%;box-sizing:border-box;font:inherit;line-height:inherit;color:var(--ink);background:var(--sheet);border:1px solid var(--accent);border-radius:5px;padding:1px 6px;margin:-2px 0;resize:none;outline:none;box-shadow:0 0 0 3px var(--accent-soft);overflow:hidden}
+.rp-dtitle .rp-edit{flex:1}
+.rp-popbg{position:absolute;inset:0;z-index:40;display:flex;align-items:center;justify-content:center;background:rgba(28,34,48,.28)}
+.rp-pop{width:min(560px,92%);max-height:84%;overflow:auto;border-radius:12px;box-shadow:var(--shadow)}
+.rp-pop .rp-detail{margin:0}
+
+.rp-key{font:600 10px/1 var(--body);color:var(--ink-3);border:1px solid var(--rule);border-bottom-width:2px;border-radius:4px;padding:2px 4px;margin-left:2px;background:var(--sheet)}
+.rp-mbtn:hover .rp-key{color:var(--ink-2)}
+
+.rp-kebab{font-size:15px;line-height:1;padding:0 6px!important;font-weight:700}
+.rp-dtitle{align-items:flex-start}
+.rp-dedit{flex:none;margin-left:auto;align-self:center}
+
+/* modals */
+.rp-modal-bg{position:fixed;inset:0;z-index:30;background:rgba(16,19,24,.3);display:flex;align-items:center;justify-content:center;font-family:var(--body)}
+.rp-modal{background:var(--sheet);color:var(--ink);border:1px solid var(--rule);border-radius:12px;padding:18px 20px;min-width:340px;box-shadow:var(--shadow)}
+.rp-modal-title{font-family:var(--display);font-weight:700;font-size:22px;margin-bottom:10px}
+.rp-row{display:flex;gap:6px;margin-top:8px;align-items:center}
+.rp-row button{border:1px solid var(--rule);background:var(--sheet);padding:6px 12px;border-radius:999px;cursor:pointer;font:inherit;font-size:13px;color:var(--ink)}
+.rp-row .rp-primary{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+.rp-date{font:inherit;padding:5px 10px;border:1px solid var(--rule);border-radius:999px;background:var(--paper);color:var(--ink)}
+`;
+
+export default { onload, onunload };

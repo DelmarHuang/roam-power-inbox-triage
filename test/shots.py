@@ -3,6 +3,8 @@ from playwright.sync_api import sync_playwright
 with sync_playwright() as p:
     b=p.chromium.launch(executable_path="/usr/bin/google-chrome"); errs=[]
     pg=b.new_page(viewport={"width":1440,"height":900},device_scale_factor=2); pg.on("pageerror",lambda e: errs.append(str(e)))
+    import datetime
+    pg.clock.install(time=datetime.datetime(2026, 12, 2, 11, 0))  # demo data is built around Wed Dec 2; keep shots the same any day
     pg.goto("http://localhost:8766/test/demo.html"); pg.wait_for_function("window.ready"); pg.evaluate("document.fonts.ready"); pg.wait_for_timeout(500)
     pg.click("#rp-topbar-btn"); pg.wait_for_timeout(400)
     panel=lambda: pg.locator(".rp-panel")

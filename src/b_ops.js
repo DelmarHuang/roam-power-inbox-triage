@@ -291,6 +291,36 @@ async function syncStart(taskUid) {
   await writeTaskAttrs(taskUid, { start: first });
 }
 
+/* Write (or clear) a task's ~estimate at the end of its line. */
+async function setEstimate(uid, mins) {
+  const s = getString(uid);
+  if (s == null) return;
+  let n = s.replace(EST_RE, (m, sp, h, mm) => (h || mm ? sp : m)).replace(/ {2,}/g, " ").replace(/\s+$/, "");
+  if (mins) n = `${n} ~${estText(mins)}`;
+  if (n !== s) await updateBlock(uid, n);
+}
+/* One click picks an estimate and closes. Resolves to minutes, 0 (clear) or undefined. */
+function pickEstimate(current) {
+  const opts = [15, 30, 45, 60, 90, 120, 180, 240];
+  return modal(
+    `<div class="rp-modal-title">Estimate</div>
+     <div class="rp-row rp-estpick">${opts.map((m) => `<button data-m="${m}" class="${current === m ? "rp-on" : ""}">${estText(m)}</button>`).join("")}</div>
+     <div class="rp-row"><input class="rp-date" placeholder="e.g. 1h15m" style="width:120px"><button data-m="input">Set</button><span style="flex:1"></span>${current ? `<button data-m="0">Clear</button>` : ""}</div>
+     <div class="rp-hint">Saved on the task line as ~45m. You can also just type it there.</div>`,
+    (bg, done) => {
+      const input = bg.querySelector("input");
+      const fromInput = () => {
+        const v = parseEstimate(`~${input.value.trim().replace(/^~/, "")}`) || parseEstimate(`~${input.value.trim()}m`);
+        if (v) done(v);
+      };
+      input.addEventListener("keydown", (e) => e.key === "Enter" && fromInput());
+      bg.querySelectorAll("button[data-m]").forEach((b) =>
+        b.addEventListener("click", () => (b.dataset.m === "input" ? fromInput() : done(Number(b.dataset.m))))
+      );
+    }
+  );
+}
+
 async function setDone(uid, done) {
   const s = getString(uid);
   if (s == null) return;

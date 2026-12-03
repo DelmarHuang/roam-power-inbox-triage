@@ -1,5 +1,5 @@
 /*
- * Block & Conquer v0.37
+ * Block & Conquer v0.38
  * A Marvin-style planning layer for Roam Research.
  *
  *  Tasks        every open {{[[TODO]]}} in the graph, wherever it was written.
@@ -17,7 +17,7 @@
  *               ("9:00-11:00 Deep work"); grandchildren are ((task)) entries.
  *  Timers       child blocks of a day entry, Time Tracker format: `10:05` - `10:40` (**35'**)
  */
-const VERSION = "0.37"; // used in error messages; bump with the header line above
+const VERSION = "0.38"; // used in error messages; bump with the header line above
 
 
 const PANEL_ID = "rp-overlay";
@@ -30,6 +30,8 @@ const DONE_RE = /^\{\{\[\[DONE\]\]\}\}\s*|^\{\{DONE\}\}\s*/;
 const DUE_RE = /(?:📅|\bdue:?)\s*\[\[([^\]]+)\]\]/i;
 const DUE_STRIP_RE = /\s*(?:📅|\bdue:?)\s*\[\[[^\]]+\]\]/gi;
 const SOMEDAY_RE = /\s*#someday\b/gi;
+// Time estimates on a task line: ~15m, ~1h, ~1h30m, ~1.5h.
+const EST_RE = /(^|\s)~(?!~)\s?(?:(\d+(?:[.,]\d+)?)\s?h)?\s?(?:(\d+)\s?m(?:in)?)?(?=$|[\s.,;)])/gi;
 const REF_RE = /\(\(([^()\s]+)\)\)/;
 const ELAPSED_RE = /\(\*\*(?:(\d+)\s*h\s*)?(\d+)\s*'\*\*\)/g;
 const OPEN_SESSION_RE = /^`(\d{1,2}):(\d{2})`\s*$/;
@@ -265,7 +267,7 @@ let hierTitles = [];
 function plain(s) {
   if (!s) return "";
   // Hide inline due marks only when the link really is a date ("due [[Steve]]" stays as written).
-  let t = s.replace(TODO_RE, "").replace(DONE_RE, "").replace(DUE_STRIP_RE, (m) => (titleToDate(m.match(/\[\[([^\]]+)\]\]/)[1]) ? "" : m)).replace(SOMEDAY_RE, "");
+  let t = s.replace(TODO_RE, "").replace(DONE_RE, "").replace(DUE_STRIP_RE, (m) => (titleToDate(m.match(/\[\[([^\]]+)\]\]/)[1]) ? "" : m)).replace(SOMEDAY_RE, "").replace(EST_RE, (m, sp, h, mm) => (h || mm ? sp : m));
   for (const h of hierTitles) {
     t = t.replace(new RegExp(`\\s*#\\[\\[${reEsc(h)}\\]\\]`, "g"), "");
     if (/^[\w\-/]+$/.test(h)) t = t.replace(new RegExp(`\\s*#${reEsc(h)}(?![\\w\\-/])`, "g"), "");
@@ -286,6 +288,22 @@ function minutesIn(s) {
   return total;
 }
 const fmtMin = (m) => (m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${m % 60 ? pad(m % 60) : ""}`);
+/* "32h 25m", "4h", "45m": durations in stats and totals. */
+const fmtDur = (m) => {
+  m = Math.round(m);
+  const h = Math.floor(m / 60);
+  return h ? `${h}h${m % 60 ? ` ${pad(m % 60)}m` : ""}` : `${m}m`;
+};
+/* Minutes estimated on a task line ("~45m", "~1h30m"), or null. */
+function parseEstimate(s) {
+  let total = null;
+  for (const m of String(s || "").matchAll(EST_RE)) {
+    if (!m[2] && !m[3]) continue;
+    total = (total || 0) + Math.round(parseFloat(String(m[2] || "0").replace(",", ".")) * 60) + Number(m[3] || 0);
+  }
+  return total;
+}
+const estText = (m) => (m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${m % 60 ? `${m % 60}m` : ""}`);
 
 /* Time block labels: "9:00-11:00 Deep work" -> {start:540, end:660, name:"Deep work"} */
 function parseBlock(label) {
@@ -364,6 +382,7 @@ function getTasks() {
         someday: /#someday\b/i.test(s) || (gtd[uid] && /someday/i.test(gtd[uid].value)),
         project: proj[uid] ? linkOf(proj[uid].value) : null,
         start: start[uid] ? titleToDate(linkOf(start[uid].value)) : null,
+        estimate: parseEstimate(s),
         attrs: { due: due[uid], gtd: gtd[uid], project: proj[uid], start: start[uid] },
       };
     });

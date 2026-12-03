@@ -1,5 +1,5 @@
 /*
- * Block & Conquer v0.37
+ * Block & Conquer v0.38
  * A Marvin-style planning layer for Roam Research.
  *
  *  Tasks        every open {{[[TODO]]}} in the graph, wherever it was written.
@@ -17,7 +17,7 @@
  *               ("9:00-11:00 Deep work"); grandchildren are ((task)) entries.
  *  Timers       child blocks of a day entry, Time Tracker format: `10:05` - `10:40` (**35'**)
  */
-const VERSION = "0.37"; // used in error messages; bump with the header line above
+const VERSION = "0.38"; // used in error messages; bump with the header line above
 
 
 const PANEL_ID = "rp-overlay";
@@ -30,6 +30,8 @@ const DONE_RE = /^\{\{\[\[DONE\]\]\}\}\s*|^\{\{DONE\}\}\s*/;
 const DUE_RE = /(?:📅|\bdue:?)\s*\[\[([^\]]+)\]\]/i;
 const DUE_STRIP_RE = /\s*(?:📅|\bdue:?)\s*\[\[[^\]]+\]\]/gi;
 const SOMEDAY_RE = /\s*#someday\b/gi;
+// Time estimates on a task line: ~15m, ~1h, ~1h30m, ~1.5h.
+const EST_RE = /(^|\s)~(?!~)\s?(?:(\d+(?:[.,]\d+)?)\s?h)?\s?(?:(\d+)\s?m(?:in)?)?(?=$|[\s.,;)])/gi;
 const REF_RE = /\(\(([^()\s]+)\)\)/;
 const ELAPSED_RE = /\(\*\*(?:(\d+)\s*h\s*)?(\d+)\s*'\*\*\)/g;
 const OPEN_SESSION_RE = /^`(\d{1,2}):(\d{2})`\s*$/;
@@ -265,7 +267,7 @@ let hierTitles = [];
 function plain(s) {
   if (!s) return "";
   // Hide inline due marks only when the link really is a date ("due [[Steve]]" stays as written).
-  let t = s.replace(TODO_RE, "").replace(DONE_RE, "").replace(DUE_STRIP_RE, (m) => (titleToDate(m.match(/\[\[([^\]]+)\]\]/)[1]) ? "" : m)).replace(SOMEDAY_RE, "");
+  let t = s.replace(TODO_RE, "").replace(DONE_RE, "").replace(DUE_STRIP_RE, (m) => (titleToDate(m.match(/\[\[([^\]]+)\]\]/)[1]) ? "" : m)).replace(SOMEDAY_RE, "").replace(EST_RE, (m, sp, h, mm) => (h || mm ? sp : m));
   for (const h of hierTitles) {
     t = t.replace(new RegExp(`\\s*#\\[\\[${reEsc(h)}\\]\\]`, "g"), "");
     if (/^[\w\-/]+$/.test(h)) t = t.replace(new RegExp(`\\s*#${reEsc(h)}(?![\\w\\-/])`, "g"), "");
@@ -286,6 +288,22 @@ function minutesIn(s) {
   return total;
 }
 const fmtMin = (m) => (m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${m % 60 ? pad(m % 60) : ""}`);
+/* "32h 25m", "4h", "45m": durations in stats and totals. */
+const fmtDur = (m) => {
+  m = Math.round(m);
+  const h = Math.floor(m / 60);
+  return h ? `${h}h${m % 60 ? ` ${pad(m % 60)}m` : ""}` : `${m}m`;
+};
+/* Minutes estimated on a task line ("~45m", "~1h30m"), or null. */
+function parseEstimate(s) {
+  let total = null;
+  for (const m of String(s || "").matchAll(EST_RE)) {
+    if (!m[2] && !m[3]) continue;
+    total = (total || 0) + Math.round(parseFloat(String(m[2] || "0").replace(",", ".")) * 60) + Number(m[3] || 0);
+  }
+  return total;
+}
+const estText = (m) => (m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${m % 60 ? `${m % 60}m` : ""}`);
 
 /* Time block labels: "9:00-11:00 Deep work" -> {start:540, end:660, name:"Deep work"} */
 function parseBlock(label) {
@@ -364,6 +382,7 @@ function getTasks() {
         someday: /#someday\b/i.test(s) || (gtd[uid] && /someday/i.test(gtd[uid].value)),
         project: proj[uid] ? linkOf(proj[uid].value) : null,
         start: start[uid] ? titleToDate(linkOf(start[uid].value)) : null,
+        estimate: parseEstimate(s),
         attrs: { due: due[uid], gtd: gtd[uid], project: proj[uid], start: start[uid] },
       };
     });
@@ -871,6 +890,36 @@ async function syncStart(taskUid) {
   const cur = attrMap("start")[taskUid];
   if (cur && sameDay(titleToDate(linkOf(cur.value)), first)) return;
   await writeTaskAttrs(taskUid, { start: first });
+}
+
+/* Write (or clear) a task's ~estimate at the end of its line. */
+async function setEstimate(uid, mins) {
+  const s = getString(uid);
+  if (s == null) return;
+  let n = s.replace(EST_RE, (m, sp, h, mm) => (h || mm ? sp : m)).replace(/ {2,}/g, " ").replace(/\s+$/, "");
+  if (mins) n = `${n} ~${estText(mins)}`;
+  if (n !== s) await updateBlock(uid, n);
+}
+/* One click picks an estimate and closes. Resolves to minutes, 0 (clear) or undefined. */
+function pickEstimate(current) {
+  const opts = [15, 30, 45, 60, 90, 120, 180, 240];
+  return modal(
+    `<div class="rp-modal-title">Estimate</div>
+     <div class="rp-row rp-estpick">${opts.map((m) => `<button data-m="${m}" class="${current === m ? "rp-on" : ""}">${estText(m)}</button>`).join("")}</div>
+     <div class="rp-row"><input class="rp-date" placeholder="e.g. 1h15m" style="width:120px"><button data-m="input">Set</button><span style="flex:1"></span>${current ? `<button data-m="0">Clear</button>` : ""}</div>
+     <div class="rp-hint">Saved on the task line as ~45m. You can also just type it there.</div>`,
+    (bg, done) => {
+      const input = bg.querySelector("input");
+      const fromInput = () => {
+        const v = parseEstimate(`~${input.value.trim().replace(/^~/, "")}`) || parseEstimate(`~${input.value.trim()}m`);
+        if (v) done(v);
+      };
+      input.addEventListener("keydown", (e) => e.key === "Enter" && fromInput());
+      bg.querySelectorAll("button[data-m]").forEach((b) =>
+        b.addEventListener("click", () => (b.dataset.m === "input" ? fromInput() : done(Number(b.dataset.m))))
+      );
+    }
+  );
 }
 
 async function setDone(uid, done) {
@@ -1545,6 +1594,7 @@ function chipsFor(task, snap, skipDate, extra = "") {
     const dates = (snap.planned[task.uid] || []).filter((d) => d >= t && !sameDay(d, skipDate)).sort((a, b) => a - b);
     for (const d of dates.slice(0, 3)) out.push(`<span class="rp-chip rp-plan" title="Planned for">▸ ${esc(shortDate(d))}</span>`);
     const m = snap.minutes[task.uid];
+    if (task.estimate) out.push(`<span class="rp-chip rp-est ${m > task.estimate ? "rp-estover" : ""}" title="Estimate${m ? `: ${fmtDur(m)} tracked so far` : ""}">~${estText(task.estimate)}</span>`);
     if (m) out.push(`<span class="rp-chip" title="Time tracked">⏱ ${fmtMin(m)}</span>`);
   }
   return out.join("") + extra;
@@ -1652,17 +1702,41 @@ function sectionZones(date, snap, compact) {
         .join("") +
         (compact ? "" : `<input class="rp-add rp-secadd" data-day="${ymd(date)}" data-sec="${esc(s.label)}" placeholder="+ Add a task">`);
       const mins = s.entries.reduce((n, e) => n + (e.minutes || 0), 0);
+      const est = estimateLoad(s.entries, snap);
+      const len = s.start != null ? s.end - s.start : null;
+      const estHtml = est
+        ? `<span class="rp-estsum ${len != null && est > len ? "rp-estover" : ""}" title="Estimated time of the open tasks in this block${len != null ? ", against the block's length" : ""}">~${fmtMin(est)}${len != null ? ` of ${fmtMin(len)}` : ""}</span>`
+        : "";
       const title = s.start != null ? `<b class="rp-stime">${tmRange(s.start, s.end)}</b> <span class="rp-sname">${esc(s.name)}</span>` : `<span class="rp-sname">${esc(s.name)}</span>`;
       const edit = !compact && real && s.uid ? `<button class="rp-act rp-secedit" data-tbedit="${esc(s.uid)}" data-date="${ymd(date)}" title="Rename, retime or delete this block">Edit</button>` : "";
       return zone(
         { kind: "section", date: ymd(date), label: s.label },
         title,
         inner,
-        `${mins ? `<span class="rp-count">⏱ ${fmtMin(mins)}</span>` : ""}${edit}`,
+        `${estHtml}${mins ? `<span class="rp-count">⏱ ${fmtMin(mins)}</span>` : ""}${edit}`,
         `rp-section ${real ? "" : "rp-ghostsec"} ${colorCls(s.name)}`
       );
     })
     .join("");
+}
+
+/* Estimated minutes of the open tasks among these entries (a day's block, a day, a week's plan). */
+function estimateLoad(entries, snap) {
+  let n = 0;
+  for (const e of entries) {
+    const t = e.taskUid && snap.taskMap[e.taskUid];
+    if (t && t.estimate) n += t.estimate;
+  }
+  return n;
+}
+/* A day's estimated work against the time in its timed blocks. */
+function dayLoad(date, snap) {
+  const plan = snap.plans[ymd(date)];
+  if (!plan) return { est: 0, blocks: 0 };
+  return {
+    est: estimateLoad(plan.sections.flatMap((s) => s.entries), snap),
+    blocks: plan.sections.reduce((n, s) => n + (s.start != null ? s.end - s.start : 0), 0),
+  };
 }
 
 /* ----------------------------------------------------------------- sidebar */
@@ -1885,6 +1959,7 @@ function taskDetail(uid, snap, org) {
       <dt>Project</dt><dd>${esc(path.join(" › ") || (task.someday ? "Someday" : "Inbox"))} <button class="rp-link" data-act="move">Move…</button></dd>
       <dt>Written on</dt><dd>${esc(task.page)}</dd>
       <dt>Due</dt><dd>${task.due ? esc(shortDate(task.due)) : "—"} <button class="rp-link" data-act="due">${task.due ? "Change" : "Set"}</button></dd>
+      <dt>Estimate</dt><dd>${task.estimate ? `~${esc(estText(task.estimate))}` : "—"} <button class="rp-link" data-act="estimate">${task.estimate ? "Change" : "Set"}</button></dd>
       <dt>Planned</dt><dd><button class="rp-planbtn" data-act="plancal" title="Plan for a day, week or month">${esc(planSummary(planState(uid, snap)))}</button></dd>
       ${snap.minutes[uid] ? `<dt>Tracked</dt><dd>${fmtMin(snap.minutes[uid])}</dd>` : ""}
     </dl>
@@ -2002,6 +2077,7 @@ function viewDay(snap) {
   return `<div class="rp-cols"><div class="rp-left">${sidebar(snap, "day")}</div>
     <div class="rp-right rp-dayright rp-scroll" data-scroll="dayright">
       <input class="rp-add rp-addday" data-day="${ymd(d)}" placeholder="Add a task to ${esc(sameDay(d, t) ? "today" : shortDate(d))}… (Enter)">
+      ${loadLine(dayLoad(d, snap), "rp-daysum")}
       ${sectionZones(d, snap, false)}
       <button class="rp-addblock" data-tbadd="${ymd(d)}">+ Add time block</button>
       <div class="rp-foot"><button class="rp-link" data-act-global="openplan">Open this plan in Roam</button></div>
@@ -2018,11 +2094,20 @@ function viewDays(snap) {
       return `<div class="rp-dcol ${sameDay(d, t) ? "rp-istoday" : ""} ${(d.getFullYear() * 12 + m) % 2 ? "rp-alt" : ""}">
         <div class="rp-dhead" data-goto="${ymd(d)}" title="Open this day">
           <span class="rp-ddow">${WEEKDAYS[d.getDay()].slice(0, 3)}</span>${d.getDate() === 1 || i === 0 ? `<span class="rp-dmon">${MON3[m]}</span>` : ""}<span class="rp-dnum">${d.getDate()}</span></div>
+        ${loadLine(dayLoad(d, snap), "rp-dsum", true)}
         ${showDue() && dueByDay(snap)[ymd(d)] ? `<div class="rp-ddue">${dueChips(dueByDay(snap)[ymd(d)], 3)}</div>` : ""}
         ${sectionZones(d, snap, true)}</div>`;
     })
     .join("");
   return `<div class="rp-cols"><div class="rp-left">${sidebar(snap, "days")}</div><div class="rp-right rp-days rp-scroll" data-scroll="days">${cols}</div></div>`;
+}
+
+/* "~4h30 estimated · 6h of time blocks", flagged when the estimates don't fit. */
+function loadLine(l, cls, short) {
+  if (!l.est) return "";
+  const over = l.blocks && l.est > l.blocks;
+  const txt = short ? `~${fmtMin(l.est)}${l.blocks ? ` / ${fmtMin(l.blocks)}` : ""}` : `~${fmtDur(l.est)} estimated${l.blocks ? ` · ${fmtDur(l.blocks)} in time blocks` : ""}${over ? ` · ${fmtDur(l.est - l.blocks)} too much` : ""}`;
+  return `<div class="${cls} ${over ? "rp-estover" : ""}" title="Estimated time of the open tasks planned for this day${l.blocks ? ", against the time in its timed blocks" : ""}">${txt}</div>`;
 }
 
 function monthRow(first, snap) {
@@ -2068,6 +2153,7 @@ function weekRow(ws, snap) {
       <div class="rp-wk"><small>Wk</small><b>${weekNum(ws)}</b></div>
       <div class="rp-strip">${strip}</div>
       ${current ? `<div class="rp-nowtag">This week</div>` : ""}
+      ${weekEst(title, snap) ? `<div class="rp-gsmall rp-west" title="Estimated time of the open tasks on this week's plan">~${fmtMin(weekEst(title, snap))} est.</div>` : ""}
       <button class="rp-pill rp-tiny" data-days="${ymd(ws)}" title="Schedule this week's tasks into days">Days →${onDays ? ` <span class="rp-count">${onDays}</span>` : ""}</button>
     </div>
     <div class="rp-box rp-zone" data-kind="pool" data-title="${esc(title)}">
@@ -2076,6 +2162,15 @@ function weekRow(ws, snap) {
       <div class="rp-tasks">${poolItems(title, snap, ["today", "due", "remove", "open"])}
         <input class="rp-add" data-pool="${esc(title)}" placeholder="Add task"></div>
     </div></section>`;
+}
+function weekEst(title, snap) {
+  let n = 0;
+  const org = organize(snap);
+  for (const e of pool(snap, title)) {
+    const ts = e.taskUid ? [snap.taskMap[e.taskUid]].filter(Boolean) : (nodeByTitle(org, e.project) ? nodeTasks(nodeByTitle(org, e.project)) : []);
+    for (const t of ts) n += t.estimate || 0;
+  }
+  return n;
 }
 function viewWeeks(snap) {
   const d = ui.date;
@@ -2767,6 +2862,11 @@ async function onClick(e) {
     case "due": {
       const date = await pickDate("Due date", true);
       if (date !== undefined) return act(() => setDue(uid, date), "due date");
+      return;
+    }
+    case "estimate": {
+      const m = await pickEstimate(snapshot().taskMap[uid]?.estimate || null);
+      if (m !== undefined) return act(() => setEstimate(uid, m), m ? "estimate" : "clear estimate");
       return;
     }
     case "someday":
@@ -4303,6 +4403,20 @@ const CSS = `
 .rp-section:hover .rp-secadd::placeholder{opacity:1}
 .rp-secadd:focus{border-color:var(--accent);background:var(--sheet)}
 .rp-secadd:focus::placeholder{opacity:.6}
+
+/* v0.38: estimates */
+.rp-chip.rp-est{color:var(--ink-2)}
+.rp-estover{color:var(--warn)!important}
+.rp-estsum{font-size:11px;font-weight:500;color:var(--ink-3);font-variant-numeric:tabular-nums;letter-spacing:0;text-transform:none;white-space:nowrap}
+.rp-dayright .rp-estsum{font-family:var(--body);font-size:12px;margin-left:auto}
+.rp-dayright .rp-estsum + .rp-count{margin-left:8px}
+.rp-estsum ~ .rp-secedit{margin-left:6px}
+.rp-daysum{font-size:12.5px;color:var(--ink-2);margin:-6px 4px 12px;font-variant-numeric:tabular-nums}
+.rp-dsum{font-size:11px;color:var(--ink-3);padding:0 6px 6px;font-variant-numeric:tabular-nums}
+.rp-west{letter-spacing:.04em;text-transform:none}
+.rp-estpick{flex-wrap:wrap}
+.rp-estpick button.rp-on{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
+.rp-days .rp-section .rp-zone-title .rp-estsum{float:right;margin-left:6px}
 
 .rp-ts,.rp-mback,.rp-sdaypick{display:none}
 /* Touch screens: no hover tooltips. */

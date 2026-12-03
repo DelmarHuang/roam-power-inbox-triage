@@ -1,6 +1,10 @@
 # Changelog
 
-## v0.37 (Dec 3, 2026), current
+## v0.38 (Dec 3, 2026), current
+- Time estimates. Write `~15m`, `~1h` or `~1h30m` on a task line, or set one from a task's details (⋮ → Estimate, one click). Cards show it as a chip (red once the tracked time passes it).
+- Each time block shows the estimated time of its open tasks against its length ("~3h30 of 3h", red when it doesn't fit). Today shows the day's total against the time in its blocks; Days shows it under each day; Weeks shows each week plan's total.
+
+## v0.37 (Dec 3, 2026)
 - Phones: Schedule shows one day at a time, picked from a strip of the week's seven days (today by default).
 - Touch screens of any size (tablets, unfolded foldables): each task's ⋮ is always visible, since there's no hover to reveal it. Tooltips stay off.
 - Phones: Triage fits. Page groups put their buttons under the page name; one-by-one shows the choices in two columns, without keyboard hints.

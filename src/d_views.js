@@ -6,6 +6,7 @@ function viewDay(snap) {
   return `<div class="rp-cols"><div class="rp-left">${sidebar(snap, "day")}</div>
     <div class="rp-right rp-dayright rp-scroll" data-scroll="dayright">
       <input class="rp-add rp-addday" data-day="${ymd(d)}" placeholder="Add a task to ${esc(sameDay(d, t) ? "today" : shortDate(d))}… (Enter)">
+      ${loadLine(dayLoad(d, snap), "rp-daysum")}
       ${sectionZones(d, snap, false)}
       <button class="rp-addblock" data-tbadd="${ymd(d)}">+ Add time block</button>
       <div class="rp-foot"><button class="rp-link" data-act-global="openplan">Open this plan in Roam</button></div>
@@ -22,11 +23,20 @@ function viewDays(snap) {
       return `<div class="rp-dcol ${sameDay(d, t) ? "rp-istoday" : ""} ${(d.getFullYear() * 12 + m) % 2 ? "rp-alt" : ""}">
         <div class="rp-dhead" data-goto="${ymd(d)}" title="Open this day">
           <span class="rp-ddow">${WEEKDAYS[d.getDay()].slice(0, 3)}</span>${d.getDate() === 1 || i === 0 ? `<span class="rp-dmon">${MON3[m]}</span>` : ""}<span class="rp-dnum">${d.getDate()}</span></div>
+        ${loadLine(dayLoad(d, snap), "rp-dsum", true)}
         ${showDue() && dueByDay(snap)[ymd(d)] ? `<div class="rp-ddue">${dueChips(dueByDay(snap)[ymd(d)], 3)}</div>` : ""}
         ${sectionZones(d, snap, true)}</div>`;
     })
     .join("");
   return `<div class="rp-cols"><div class="rp-left">${sidebar(snap, "days")}</div><div class="rp-right rp-days rp-scroll" data-scroll="days">${cols}</div></div>`;
+}
+
+/* "~4h30 estimated · 6h of time blocks", flagged when the estimates don't fit. */
+function loadLine(l, cls, short) {
+  if (!l.est) return "";
+  const over = l.blocks && l.est > l.blocks;
+  const txt = short ? `~${fmtMin(l.est)}${l.blocks ? ` / ${fmtMin(l.blocks)}` : ""}` : `~${fmtDur(l.est)} estimated${l.blocks ? ` · ${fmtDur(l.blocks)} in time blocks` : ""}${over ? ` · ${fmtDur(l.est - l.blocks)} too much` : ""}`;
+  return `<div class="${cls} ${over ? "rp-estover" : ""}" title="Estimated time of the open tasks planned for this day${l.blocks ? ", against the time in its timed blocks" : ""}">${txt}</div>`;
 }
 
 function monthRow(first, snap) {
@@ -72,6 +82,7 @@ function weekRow(ws, snap) {
       <div class="rp-wk"><small>Wk</small><b>${weekNum(ws)}</b></div>
       <div class="rp-strip">${strip}</div>
       ${current ? `<div class="rp-nowtag">This week</div>` : ""}
+      ${weekEst(title, snap) ? `<div class="rp-gsmall rp-west" title="Estimated time of the open tasks on this week's plan">~${fmtMin(weekEst(title, snap))} est.</div>` : ""}
       <button class="rp-pill rp-tiny" data-days="${ymd(ws)}" title="Schedule this week's tasks into days">Days →${onDays ? ` <span class="rp-count">${onDays}</span>` : ""}</button>
     </div>
     <div class="rp-box rp-zone" data-kind="pool" data-title="${esc(title)}">
@@ -80,6 +91,15 @@ function weekRow(ws, snap) {
       <div class="rp-tasks">${poolItems(title, snap, ["today", "due", "remove", "open"])}
         <input class="rp-add" data-pool="${esc(title)}" placeholder="Add task"></div>
     </div></section>`;
+}
+function weekEst(title, snap) {
+  let n = 0;
+  const org = organize(snap);
+  for (const e of pool(snap, title)) {
+    const ts = e.taskUid ? [snap.taskMap[e.taskUid]].filter(Boolean) : (nodeByTitle(org, e.project) ? nodeTasks(nodeByTitle(org, e.project)) : []);
+    for (const t of ts) n += t.estimate || 0;
+  }
+  return n;
 }
 function viewWeeks(snap) {
   const d = ui.date;

@@ -29,6 +29,7 @@ function chipsFor(task, snap, skipDate, extra = "") {
     const dates = (snap.planned[task.uid] || []).filter((d) => d >= t && !sameDay(d, skipDate)).sort((a, b) => a - b);
     for (const d of dates.slice(0, 3)) out.push(`<span class="rp-chip rp-plan" title="Planned for">▸ ${esc(shortDate(d))}</span>`);
     const m = snap.minutes[task.uid];
+    if (task.estimate) out.push(`<span class="rp-chip rp-est ${m > task.estimate ? "rp-estover" : ""}" title="Estimate${m ? `: ${fmtDur(m)} tracked so far` : ""}">~${estText(task.estimate)}</span>`);
     if (m) out.push(`<span class="rp-chip" title="Time tracked">⏱ ${fmtMin(m)}</span>`);
   }
   return out.join("") + extra;
@@ -136,17 +137,41 @@ function sectionZones(date, snap, compact) {
         .join("") +
         (compact ? "" : `<input class="rp-add rp-secadd" data-day="${ymd(date)}" data-sec="${esc(s.label)}" placeholder="+ Add a task">`);
       const mins = s.entries.reduce((n, e) => n + (e.minutes || 0), 0);
+      const est = estimateLoad(s.entries, snap);
+      const len = s.start != null ? s.end - s.start : null;
+      const estHtml = est
+        ? `<span class="rp-estsum ${len != null && est > len ? "rp-estover" : ""}" title="Estimated time of the open tasks in this block${len != null ? ", against the block's length" : ""}">~${fmtMin(est)}${len != null ? ` of ${fmtMin(len)}` : ""}</span>`
+        : "";
       const title = s.start != null ? `<b class="rp-stime">${tmRange(s.start, s.end)}</b> <span class="rp-sname">${esc(s.name)}</span>` : `<span class="rp-sname">${esc(s.name)}</span>`;
       const edit = !compact && real && s.uid ? `<button class="rp-act rp-secedit" data-tbedit="${esc(s.uid)}" data-date="${ymd(date)}" title="Rename, retime or delete this block">Edit</button>` : "";
       return zone(
         { kind: "section", date: ymd(date), label: s.label },
         title,
         inner,
-        `${mins ? `<span class="rp-count">⏱ ${fmtMin(mins)}</span>` : ""}${edit}`,
+        `${estHtml}${mins ? `<span class="rp-count">⏱ ${fmtMin(mins)}</span>` : ""}${edit}`,
         `rp-section ${real ? "" : "rp-ghostsec"} ${colorCls(s.name)}`
       );
     })
     .join("");
+}
+
+/* Estimated minutes of the open tasks among these entries (a day's block, a day, a week's plan). */
+function estimateLoad(entries, snap) {
+  let n = 0;
+  for (const e of entries) {
+    const t = e.taskUid && snap.taskMap[e.taskUid];
+    if (t && t.estimate) n += t.estimate;
+  }
+  return n;
+}
+/* A day's estimated work against the time in its timed blocks. */
+function dayLoad(date, snap) {
+  const plan = snap.plans[ymd(date)];
+  if (!plan) return { est: 0, blocks: 0 };
+  return {
+    est: estimateLoad(plan.sections.flatMap((s) => s.entries), snap),
+    blocks: plan.sections.reduce((n, s) => n + (s.start != null ? s.end - s.start : 0), 0),
+  };
 }
 
 /* ----------------------------------------------------------------- sidebar */
@@ -369,6 +394,7 @@ function taskDetail(uid, snap, org) {
       <dt>Project</dt><dd>${esc(path.join(" › ") || (task.someday ? "Someday" : "Inbox"))} <button class="rp-link" data-act="move">Move…</button></dd>
       <dt>Written on</dt><dd>${esc(task.page)}</dd>
       <dt>Due</dt><dd>${task.due ? esc(shortDate(task.due)) : "—"} <button class="rp-link" data-act="due">${task.due ? "Change" : "Set"}</button></dd>
+      <dt>Estimate</dt><dd>${task.estimate ? `~${esc(estText(task.estimate))}` : "—"} <button class="rp-link" data-act="estimate">${task.estimate ? "Change" : "Set"}</button></dd>
       <dt>Planned</dt><dd><button class="rp-planbtn" data-act="plancal" title="Plan for a day, week or month">${esc(planSummary(planState(uid, snap)))}</button></dd>
       ${snap.minutes[uid] ? `<dt>Tracked</dt><dd>${fmtMin(snap.minutes[uid])}</dd>` : ""}
     </dl>

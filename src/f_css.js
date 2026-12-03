@@ -551,6 +551,20 @@ const CSS = `
 .rp-secadd:focus{border-color:var(--accent);background:var(--sheet)}
 .rp-secadd:focus::placeholder{opacity:.6}
 
+/* v0.38: estimates */
+.rp-chip.rp-est{color:var(--ink-2)}
+.rp-estover{color:var(--warn)!important}
+.rp-estsum{font-size:11px;font-weight:500;color:var(--ink-3);font-variant-numeric:tabular-nums;letter-spacing:0;text-transform:none;white-space:nowrap}
+.rp-dayright .rp-estsum{font-family:var(--body);font-size:12px;margin-left:auto}
+.rp-dayright .rp-estsum + .rp-count{margin-left:8px}
+.rp-estsum ~ .rp-secedit{margin-left:6px}
+.rp-daysum{font-size:12.5px;color:var(--ink-2);margin:-6px 4px 12px;font-variant-numeric:tabular-nums}
+.rp-dsum{font-size:11px;color:var(--ink-3);padding:0 6px 6px;font-variant-numeric:tabular-nums}
+.rp-west{letter-spacing:.04em;text-transform:none}
+.rp-estpick{flex-wrap:wrap}
+.rp-estpick button.rp-on{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
+.rp-days .rp-section .rp-zone-title .rp-estsum{float:right;margin-left:6px}
+
 .rp-ts,.rp-mback,.rp-sdaypick{display:none}
 /* Touch screens: no hover tooltips. */
 @media (hover: none){

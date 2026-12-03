@@ -271,6 +271,11 @@ async function onClick(e) {
       if (date !== undefined) return act(() => setDue(uid, date), "due date");
       return;
     }
+    case "estimate": {
+      const m = await pickEstimate(snapshot().taskMap[uid]?.estimate || null);
+      if (m !== undefined) return act(() => setEstimate(uid, m), m ? "estimate" : "clear estimate");
+      return;
+    }
     case "someday":
       return act(() => setSomeday(uid, true), "move to Someday");
     case "unsomeday":

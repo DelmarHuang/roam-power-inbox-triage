@@ -39,6 +39,10 @@ The **◆ Due dates** button on Weeks, Months, Schedule and Days marks when task
 
 Hover a task and click **⋮** for its details: edit its text, plan it, set its due date, move it to a project, or delete it. You can also click a task's text to edit it in place (Enter saves, Esc cancels), or right-click a task for its details.
 
+### Time estimates
+
+Write an estimate on the task line: `~15m`, `~1h`, `~1h30m` (or set it from the task's details: ⋮ → Estimate). Cards show it, and it turns red once you've tracked more than that. Each time block shows the estimated time of its open tasks against the block's length ("~3h30 of 3h"), red when it doesn't fit. Today totals the day against the time in its blocks, Days shows the same under each day, and Weeks totals each week's plan.
+
 ### Timers
 
 Press ▶ on a task in a time block to start a timer, and ■ to stop it. Timers use the format of the Time Tracker extension from Roam Depot, so the two extensions agree. Shift-click ▶ if you started earlier: enter "20" (minutes ago), "1h15m", or a time like "9:40". While the planner is closed, a running timer floats in the corner of Roam.

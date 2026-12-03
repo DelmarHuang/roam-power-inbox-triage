@@ -762,6 +762,12 @@ function onPanelKeys(e) {
   const t = e.target;
   if (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable) return;
   if (t.closest && !t.closest(`#${PANEL_ID}`) && t !== document.body && t !== document.documentElement) return;
+  // ⌘Z works even when focus has dropped to the page (after a dialog closes, say).
+  if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "z") {
+    e.preventDefault();
+    e.stopPropagation();
+    return undo();
+  }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   let handled = false;
   if (e.key === "Escape") {
@@ -935,6 +941,20 @@ async function openNodeMenu(uid) {
   if (v.startsWith("type:")) {
     const type = v.slice(5);
     if (type !== n.type) await act(() => setNodeType(n, type), `make ${type}`);
+  } else if (v.startsWith("color:")) {
+    await act(() => setNodeAttr(n, "color", v.slice(6) || null), "color");
+  } else if (v.startsWith("icon:")) {
+    const ic = v.slice(5);
+    // Picking the default icon for its type clears the attribute.
+    const dflt = n.type === "category" ? "folder" : n.type === "milestone" ? "milestone" : "flag";
+    await act(() => setNodeAttr(n, "icon", ic === dflt ? null : ic), "icon");
+  } else if (v === "goal") {
+    const r = await pickGoal(`Time goal for “${n.label}”`, { goal: n.goal, limit: n.limit });
+    if (r)
+      await act(async () => {
+        await setNodeAttr(n, "goal", r.goal ? goalText(r.goal) : null);
+        await setNodeAttr(nodeByUid(n.uid) || n, "limit", r.limit ? goalText(r.limit) : null);
+      }, "time goal");
   } else if (v === "due") {
     const date = await pickDate(`Due date for “${n.label}”`, true);
     if (date !== undefined) await act(() => setNodeDue(n, date), "due date");

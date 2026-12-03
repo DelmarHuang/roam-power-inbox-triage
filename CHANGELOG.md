@@ -1,6 +1,12 @@
 # Changelog
 
-## v0.38 (Dec 3, 2026), current
+## v0.39 (Dec 3, 2026), current
+- Categories, projects and milestones can have a color, an icon and a time goal, from their ⋯ menu in the Master list (one click each). Projects without a color of their own use their category's. Icons replace the plain folder and flag wherever the node shows up.
+- Time goals: at least so much time per day, week or month, and/or at most so much (a limit). Stats (coming next) shows progress.
+- They're saved in Roam as lines under the entry on the Projects page: `Color:: violet`, `Icon:: book`, `Goal:: 5h / week`, `Limit:: 4h / week`.
+- ⌘Z works even when a dialog has just closed.
+
+## v0.38 (Dec 3, 2026)
 - Time estimates. Write `~15m`, `~1h` or `~1h30m` on a task line, or set one from a task's details (⋮ → Estimate, one click). Cards show it as a chip (red once the tracked time passes it).
 - Each time block shows the estimated time of its open tasks against its length ("~3h30 of 3h", red when it doesn't fit). Today shows the day's total against the time in its blocks; Days shows it under each day; Weeks shows each week plan's total.
 

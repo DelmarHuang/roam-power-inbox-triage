@@ -27,12 +27,16 @@ function getTree() {
   );
   const nodes = {};
   const attrDue = {};
+  const nodeAttrs = {};
   for (const [puid, uid, s, o] of rows) {
     if (!s.trim()) continue;
     if (isAttrLine(s)) {
       // A due-date attribute under a project or milestone (Better Tasks style).
       const name = s.slice(0, s.indexOf("::")).trim();
       if (attrNamesFor("due").includes(name)) attrDue[puid] = titleToDate(linkOf(s.slice(s.indexOf("::") + 2)));
+      // Color::, Icon::, Goal::, Limit:: set from the node's menu.
+      const key = NODE_ATTRS[name.toLowerCase()];
+      if (key) (nodeAttrs[puid] = nodeAttrs[puid] || {})[key] = { uid, value: s.slice(s.indexOf("::") + 2).trim() };
       continue;
     }
     const tag = s.match(TYPE_TAG_RE);
@@ -46,6 +50,17 @@ function getTree() {
     };
   }
   for (const [u, d] of Object.entries(attrDue)) if (nodes[u] && d && !nodes[u].due) nodes[u].due = d;
+  for (const [u, a] of Object.entries(nodeAttrs)) {
+    const n = nodes[u];
+    if (!n) continue;
+    n.attrs = a;
+    const c = a.color && a.color.value.toLowerCase();
+    if (BLOCK_COLORS.includes(c)) n.color = c;
+    const ic = a.icon && a.icon.value.toLowerCase();
+    if (NODE_ICONS[ic]) n.icon = ic;
+    if (a.goal) n.goal = parseGoal(a.goal.value);
+    if (a.limit) n.limit = parseGoal(a.limit.value);
+  }
   const roots = [];
   for (const n of Object.values(nodes)) {
     const p = nodes[n.parentUid];
@@ -78,6 +93,33 @@ function getTree() {
   const byTitle = {};
   for (const n of Object.values(nodes)) (byTitle[n.title.toLowerCase()] = byTitle[n.title.toLowerCase()] || []).push(n);
   return { pageUid, roots, nodes, byTitle };
+}
+
+/* Attribute lines under a category, project or milestone, written from its menu in the Master list. */
+const NODE_ATTRS = { color: "color", colour: "color", icon: "icon", goal: "goal", limit: "limit" };
+const GOAL_PERS = ["day", "week", "month"];
+/* "5h / week", "30m a day", "20h per month" -> {mins, per} */
+function parseGoal(v) {
+  const m = String(v || "").match(/^\s*~?\s*([\d.,]+\s*h(?:\s*\d+\s*m)?|[\d]+\s*m(?:in)?|[\d.,]+)\s*(?:\/|a|per|each)?\s*(day|week|month)?/i);
+  if (!m) return null;
+  const amt = /[hm]/i.test(m[1]) ? parseEstimate(`~${m[1].replace(/\s+/g, "")}`) : Math.round(parseFloat(m[1].replace(",", ".")) * 60);
+  return amt ? { mins: amt, per: (m[2] || "week").toLowerCase() } : null;
+}
+const goalText = (g) => `${estText(g.mins)} / ${g.per}`;
+/* Set or clear one attribute line (Color::, Icon::, Goal::, Limit::) under a node. */
+async function setNodeAttr(n, key, value) {
+  const name = { color: "Color", icon: "Icon", goal: "Goal", limit: "Limit" }[key];
+  const cur = n.attrs && n.attrs[key];
+  if (!value) return cur && deleteBlock(cur.uid);
+  const str = `${name}:: ${value}`;
+  if (cur) {
+    if (getString(cur.uid) !== str) await updateBlock(cur.uid, str);
+  } else await createBlock(n.uid, str, 0);
+}
+/* A node's color: its own, else its category's (projects use shades of it in Stats). */
+function nodeColor(n) {
+  for (let x = n; x; x = x.parent) if (x.color) return x.color;
+  return null;
 }
 
 const HEADER_TITLE = "> **How this page works** (Block & Conquer)";
@@ -890,13 +932,47 @@ function nodeMenu(n) {
     ["project", ICON.flag, "Project"],
     ["milestone", ICON.milestone, "Milestone"],
   ];
+  const inherited = !n.color && n.parent ? nodeColor(n.parent) : null;
+  const goals = [n.goal ? `At least ${goalText(n.goal)}` : "", n.limit ? `At most ${goalText(n.limit)}` : ""].filter(Boolean).join(" · ");
   return modal(
     `<div class="rp-modal-title">${esc(n.label)}</div>
      <div class="rp-hint">Type</div>
      <div class="rp-row rp-typepick">${types.map(([k, ic, l]) => `<button data-v="type:${k}" class="${n.type === k ? "rp-on" : ""}">${ic}${l}</button>`).join("")}</div>
+     <div class="rp-hint">Color${inherited ? " (now its category's)" : ""}</div>
+     <div class="rp-row rp-swatches"><button class="rp-swatch ${n.color ? "" : "rp-on"}" data-v="color:" title="${n.parent ? "Same as its category" : "No color"}">∅</button>
+       ${BLOCK_COLORS.map((c) => `<button class="rp-swatch rp-c-${c} ${n.color === c ? "rp-on" : ""}" data-v="color:${c}" title="${c}"></button>`).join("")}</div>
+     <div class="rp-hint">Icon</div>
+     <div class="rp-row rp-iconpick">${Object.keys(NODE_ICONS).map((k) => `<button data-v="icon:${k}" class="${nodeIcon(n) === k ? "rp-on" : ""} ${nodeColor(n) ? `rp-c-${nodeColor(n)}` : ""}" title="${k}">${ICON[k]}</button>`).join("")}</div>
+     <div class="rp-hint">Time goal</div>
+     <div class="rp-row"><span>${goals ? esc(goals) : "None"}</span><button data-v="goal">${goals ? "Change…" : "Set…"}</button></div>
      ${n.type !== "category" ? `<div class="rp-hint">Due</div><div class="rp-row"><span>${n.due ? esc(shortDate(n.due)) : "No due date"}</span><button data-v="due">${n.due ? "Change…" : "Set…"}</button></div>` : ""}
      <div class="rp-row">${n.type !== "category" ? `<button data-v="done">Mark done…</button>` : ""}<button data-v="open">Open in sidebar ↗</button><span style="flex:1"></span><button data-v="">Close</button></div>`,
     (bg, done) => bg.querySelectorAll("button[data-v]").forEach((b) => b.addEventListener("click", () => done(b.dataset.v)))
+  );
+}
+/* At least / at most so much time per day, week or month. Resolves to {goal, limit} or undefined. */
+function pickGoal(title, cur) {
+  const row = (k, label, g) => `<div class="rp-row rp-goalrow"><span style="width:64px">${label}</span>
+      <input class="rp-date" data-f="${k}" value="${g ? estText(g.mins) : ""}" placeholder="e.g. 5h" style="width:90px">
+      <span>per</span><select class="rp-select" data-p="${k}">${GOAL_PERS.map((p) => `<option ${(g ? g.per : "week") === p ? "selected" : ""}>${p}</option>`).join("")}</select></div>`;
+  return modal(
+    `<div class="rp-modal-title">${esc(title)}</div>
+     ${row("goal", "At least", cur.goal)}${row("limit", "At most", cur.limit)}
+     <div class="rp-hint" style="margin-top:8px">Leave one empty to have no goal or no limit. Stats shows your progress.</div>
+     <div class="rp-row"><span style="flex:1"></span><button data-v="cancel">Cancel</button><button class="rp-primary" data-v="save">Save</button></div>`,
+    (bg, done) => {
+      const read = (k) => {
+        const v = bg.querySelector(`[data-f="${k}"]`).value.trim();
+        if (!v) return null;
+        const g = parseGoal(v);
+        return g ? { mins: g.mins, per: bg.querySelector(`[data-p="${k}"]`).value } : null;
+      };
+      const save = () => done({ goal: read("goal"), limit: read("limit") });
+      setTimeout(() => bg.querySelector("input").focus(), 0);
+      bg.querySelectorAll("input").forEach((i) => i.addEventListener("keydown", (e) => e.key === "Enter" && save()));
+      bg.querySelector('[data-v="save"]').addEventListener("click", save);
+      bg.querySelector('[data-v="cancel"]').addEventListener("click", () => done(undefined));
+    }
   );
 }
 
@@ -951,7 +1027,7 @@ function promptBox(title, placeholder, value = "") {
 function pickNode(org) {
   const rows = [];
   const walk = (n) => {
-    rows.push(`<button class="rp-nodepick" data-uid="${esc(n.uid)}" style="padding-left:${12 + n.depth * 18}px">${ICON[n.depth ? "flag" : "folder"]}<span>${esc(n.label)}</span></button>`);
+    rows.push(`<button class="rp-nodepick" data-uid="${esc(n.uid)}" style="padding-left:${12 + n.depth * 18}px">${nodeIco(n)}<span>${esc(n.label)}</span></button>`);
     n.children.forEach(walk);
   };
   (org.tree ? org.tree.roots : []).forEach(walk);

@@ -565,6 +565,19 @@ const CSS = `
 .rp-estpick button.rp-on{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
 .rp-days .rp-section .rp-zone-title .rp-estsum{float:right;margin-left:6px}
 
+/* v0.39: node colors, icons, goals */
+.rp-ico[class*="rp-c-"]{stroke:var(--tbd)!important}
+.rp-mitem.rp-sel .rp-ico[class*="rp-c-"]{stroke:var(--paper)!important}
+.rp-mcol:not(.rp-active) .rp-mitem.rp-sel .rp-ico[class*="rp-c-"]{stroke:var(--tbd)!important}
+.rp-iconpick{flex-wrap:wrap;gap:4px!important;max-width:380px}
+.rp-iconpick button{width:34px;height:34px;padding:0!important;display:inline-flex;align-items:center;justify-content:center;border-radius:8px!important}
+.rp-iconpick .rp-ico{width:18px;height:18px;fill:none;stroke:var(--ink-2);stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.rp-iconpick button[class*="rp-c-"] .rp-ico{stroke:var(--tbd)}
+.rp-iconpick button.rp-on{border-color:var(--ink)!important;background:var(--tbg,var(--accent-soft))!important}
+.rp-modal .rp-swatches .rp-swatch{border-radius:50%!important}
+.rp-goalrow .rp-select{border-radius:999px}
+.rp-modal > .rp-hint{display:block;margin:12px 0 0}
+
 .rp-ts,.rp-mback,.rp-sdaypick{display:none}
 /* Touch screens: no hover tooltips. */
 @media (hover: none){

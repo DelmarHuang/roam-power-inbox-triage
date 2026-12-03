@@ -1,5 +1,5 @@
 /*
- * Block & Conquer v0.38
+ * Block & Conquer v0.39
  * A Marvin-style planning layer for Roam Research.
  *
  *  Tasks        every open {{[[TODO]]}} in the graph, wherever it was written.
@@ -17,7 +17,7 @@
  *               ("9:00-11:00 Deep work"); grandchildren are ((task)) entries.
  *  Timers       child blocks of a day entry, Time Tracker format: `10:05` - `10:40` (**35'**)
  */
-const VERSION = "0.38"; // used in error messages; bump with the header line above
+const VERSION = "0.39"; // used in error messages; bump with the header line above
 
 
 const PANEL_ID = "rp-overlay";
@@ -628,12 +628,16 @@ function getTree() {
   );
   const nodes = {};
   const attrDue = {};
+  const nodeAttrs = {};
   for (const [puid, uid, s, o] of rows) {
     if (!s.trim()) continue;
     if (isAttrLine(s)) {
       // A due-date attribute under a project or milestone (Better Tasks style).
       const name = s.slice(0, s.indexOf("::")).trim();
       if (attrNamesFor("due").includes(name)) attrDue[puid] = titleToDate(linkOf(s.slice(s.indexOf("::") + 2)));
+      // Color::, Icon::, Goal::, Limit:: set from the node's menu.
+      const key = NODE_ATTRS[name.toLowerCase()];
+      if (key) (nodeAttrs[puid] = nodeAttrs[puid] || {})[key] = { uid, value: s.slice(s.indexOf("::") + 2).trim() };
       continue;
     }
     const tag = s.match(TYPE_TAG_RE);
@@ -647,6 +651,17 @@ function getTree() {
     };
   }
   for (const [u, d] of Object.entries(attrDue)) if (nodes[u] && d && !nodes[u].due) nodes[u].due = d;
+  for (const [u, a] of Object.entries(nodeAttrs)) {
+    const n = nodes[u];
+    if (!n) continue;
+    n.attrs = a;
+    const c = a.color && a.color.value.toLowerCase();
+    if (BLOCK_COLORS.includes(c)) n.color = c;
+    const ic = a.icon && a.icon.value.toLowerCase();
+    if (NODE_ICONS[ic]) n.icon = ic;
+    if (a.goal) n.goal = parseGoal(a.goal.value);
+    if (a.limit) n.limit = parseGoal(a.limit.value);
+  }
   const roots = [];
   for (const n of Object.values(nodes)) {
     const p = nodes[n.parentUid];
@@ -679,6 +694,33 @@ function getTree() {
   const byTitle = {};
   for (const n of Object.values(nodes)) (byTitle[n.title.toLowerCase()] = byTitle[n.title.toLowerCase()] || []).push(n);
   return { pageUid, roots, nodes, byTitle };
+}
+
+/* Attribute lines under a category, project or milestone, written from its menu in the Master list. */
+const NODE_ATTRS = { color: "color", colour: "color", icon: "icon", goal: "goal", limit: "limit" };
+const GOAL_PERS = ["day", "week", "month"];
+/* "5h / week", "30m a day", "20h per month" -> {mins, per} */
+function parseGoal(v) {
+  const m = String(v || "").match(/^\s*~?\s*([\d.,]+\s*h(?:\s*\d+\s*m)?|[\d]+\s*m(?:in)?|[\d.,]+)\s*(?:\/|a|per|each)?\s*(day|week|month)?/i);
+  if (!m) return null;
+  const amt = /[hm]/i.test(m[1]) ? parseEstimate(`~${m[1].replace(/\s+/g, "")}`) : Math.round(parseFloat(m[1].replace(",", ".")) * 60);
+  return amt ? { mins: amt, per: (m[2] || "week").toLowerCase() } : null;
+}
+const goalText = (g) => `${estText(g.mins)} / ${g.per}`;
+/* Set or clear one attribute line (Color::, Icon::, Goal::, Limit::) under a node. */
+async function setNodeAttr(n, key, value) {
+  const name = { color: "Color", icon: "Icon", goal: "Goal", limit: "Limit" }[key];
+  const cur = n.attrs && n.attrs[key];
+  if (!value) return cur && deleteBlock(cur.uid);
+  const str = `${name}:: ${value}`;
+  if (cur) {
+    if (getString(cur.uid) !== str) await updateBlock(cur.uid, str);
+  } else await createBlock(n.uid, str, 0);
+}
+/* A node's color: its own, else its category's (projects use shades of it in Stats). */
+function nodeColor(n) {
+  for (let x = n; x; x = x.parent) if (x.color) return x.color;
+  return null;
 }
 
 const HEADER_TITLE = "> **How this page works** (Block & Conquer)";
@@ -1491,13 +1533,47 @@ function nodeMenu(n) {
     ["project", ICON.flag, "Project"],
     ["milestone", ICON.milestone, "Milestone"],
   ];
+  const inherited = !n.color && n.parent ? nodeColor(n.parent) : null;
+  const goals = [n.goal ? `At least ${goalText(n.goal)}` : "", n.limit ? `At most ${goalText(n.limit)}` : ""].filter(Boolean).join(" · ");
   return modal(
     `<div class="rp-modal-title">${esc(n.label)}</div>
      <div class="rp-hint">Type</div>
      <div class="rp-row rp-typepick">${types.map(([k, ic, l]) => `<button data-v="type:${k}" class="${n.type === k ? "rp-on" : ""}">${ic}${l}</button>`).join("")}</div>
+     <div class="rp-hint">Color${inherited ? " (now its category's)" : ""}</div>
+     <div class="rp-row rp-swatches"><button class="rp-swatch ${n.color ? "" : "rp-on"}" data-v="color:" title="${n.parent ? "Same as its category" : "No color"}">∅</button>
+       ${BLOCK_COLORS.map((c) => `<button class="rp-swatch rp-c-${c} ${n.color === c ? "rp-on" : ""}" data-v="color:${c}" title="${c}"></button>`).join("")}</div>
+     <div class="rp-hint">Icon</div>
+     <div class="rp-row rp-iconpick">${Object.keys(NODE_ICONS).map((k) => `<button data-v="icon:${k}" class="${nodeIcon(n) === k ? "rp-on" : ""} ${nodeColor(n) ? `rp-c-${nodeColor(n)}` : ""}" title="${k}">${ICON[k]}</button>`).join("")}</div>
+     <div class="rp-hint">Time goal</div>
+     <div class="rp-row"><span>${goals ? esc(goals) : "None"}</span><button data-v="goal">${goals ? "Change…" : "Set…"}</button></div>
      ${n.type !== "category" ? `<div class="rp-hint">Due</div><div class="rp-row"><span>${n.due ? esc(shortDate(n.due)) : "No due date"}</span><button data-v="due">${n.due ? "Change…" : "Set…"}</button></div>` : ""}
      <div class="rp-row">${n.type !== "category" ? `<button data-v="done">Mark done…</button>` : ""}<button data-v="open">Open in sidebar ↗</button><span style="flex:1"></span><button data-v="">Close</button></div>`,
     (bg, done) => bg.querySelectorAll("button[data-v]").forEach((b) => b.addEventListener("click", () => done(b.dataset.v)))
+  );
+}
+/* At least / at most so much time per day, week or month. Resolves to {goal, limit} or undefined. */
+function pickGoal(title, cur) {
+  const row = (k, label, g) => `<div class="rp-row rp-goalrow"><span style="width:64px">${label}</span>
+      <input class="rp-date" data-f="${k}" value="${g ? estText(g.mins) : ""}" placeholder="e.g. 5h" style="width:90px">
+      <span>per</span><select class="rp-select" data-p="${k}">${GOAL_PERS.map((p) => `<option ${(g ? g.per : "week") === p ? "selected" : ""}>${p}</option>`).join("")}</select></div>`;
+  return modal(
+    `<div class="rp-modal-title">${esc(title)}</div>
+     ${row("goal", "At least", cur.goal)}${row("limit", "At most", cur.limit)}
+     <div class="rp-hint" style="margin-top:8px">Leave one empty to have no goal or no limit. Stats shows your progress.</div>
+     <div class="rp-row"><span style="flex:1"></span><button data-v="cancel">Cancel</button><button class="rp-primary" data-v="save">Save</button></div>`,
+    (bg, done) => {
+      const read = (k) => {
+        const v = bg.querySelector(`[data-f="${k}"]`).value.trim();
+        if (!v) return null;
+        const g = parseGoal(v);
+        return g ? { mins: g.mins, per: bg.querySelector(`[data-p="${k}"]`).value } : null;
+      };
+      const save = () => done({ goal: read("goal"), limit: read("limit") });
+      setTimeout(() => bg.querySelector("input").focus(), 0);
+      bg.querySelectorAll("input").forEach((i) => i.addEventListener("keydown", (e) => e.key === "Enter" && save()));
+      bg.querySelector('[data-v="save"]').addEventListener("click", save);
+      bg.querySelector('[data-v="cancel"]').addEventListener("click", () => done(undefined));
+    }
   );
 }
 
@@ -1552,7 +1628,7 @@ function promptBox(title, placeholder, value = "") {
 function pickNode(org) {
   const rows = [];
   const walk = (n) => {
-    rows.push(`<button class="rp-nodepick" data-uid="${esc(n.uid)}" style="padding-left:${12 + n.depth * 18}px">${ICON[n.depth ? "flag" : "folder"]}<span>${esc(n.label)}</span></button>`);
+    rows.push(`<button class="rp-nodepick" data-uid="${esc(n.uid)}" style="padding-left:${12 + n.depth * 18}px">${nodeIco(n)}<span>${esc(n.label)}</span></button>`);
     n.children.forEach(walk);
   };
   (org.tree ? org.tree.roots : []).forEach(walk);
@@ -1575,6 +1651,35 @@ const ICON = {
   milestone: `<svg viewBox="0 0 24 24" class="rp-ico"><path d="M12 3l7 9-7 9-7-9z"/></svg>`,
   note: `<svg viewBox="0 0 24 24" class="rp-noteico"><path d="M5 4h10l4 4v12H5z M8 11h8 M8 15h6"/></svg>`,
 };
+/* Icons a category, project or milestone can have (Icon:: on its block). Folder, flag and diamond are the defaults. */
+const NODE_ICONS = {
+  folder: "M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z",
+  flag: "M5 21V4m0 0h11l-2 4 2 4H5",
+  milestone: "M12 3l7 9-7 9-7-9z",
+  briefcase: "M4 7.5h16a1 1 0 0 1 1 1V19a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8.5a1 1 0 0 1 1-1zM8.5 7.5V5.5a1.5 1.5 0 0 1 1.5-1.5h4a1.5 1.5 0 0 1 1.5 1.5v2M3 12.5h18",
+  book: "M5 19.5V5a2 2 0 0 1 2-2h12v14H7a2 2 0 0 0-2 2 2 2 0 0 0 2 2h12",
+  home: "M3.5 11 12 4l8.5 7M6 9.5V20h12V9.5M10 20v-5h4v5",
+  heart: "M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.2a4.3 4.3 0 0 1 7.5 2.6C19.5 15.4 12 20 12 20z",
+  star: "M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 16.9l-5.2 2.8 1-5.9-4.3-4.1 5.9-.8z",
+  code: "M8.5 8 4.5 12l4 4M15.5 8l4 4-4 4M13.5 5.5l-3 13",
+  pen: "M4.5 19.5l1-4.2L16 4.8a2 2 0 0 1 2.9 0l.3.3a2 2 0 0 1 0 2.9L8.7 18.5zM14 6.8l3.2 3.2",
+  people: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14a6 6 0 0 1 3.5 6",
+  money: "M3 6.5h18v11H3zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6.5 9.5v5M17.5 9.5v5",
+  leaf: "M5 19c0-8 6-14 15-14 0 9-6 15-14 15M5 19l7-7",
+  music: "M9 18V5.5l11-2V16M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM20 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z",
+  camera: "M3 8.5a1.5 1.5 0 0 1 1.5-1.5h3l1.5-2.5h6L16.5 7h3A1.5 1.5 0 0 1 21 8.5v10a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5zM12 16.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z",
+  run: "M13.5 5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM7 21l3.5-6 3 2.5V22M10.5 15 12 9l-3.5 1.5L7 13.5M12 9l2.5 3.5H18",
+  cap: "M2.5 9.5 12 5l9.5 4.5L12 14zM6.5 11.5V16c0 1.5 2.5 3 5.5 3s5.5-1.5 5.5-3v-4.5M21.5 9.5V15",
+  globe: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3c2.5 2.7 3.5 5.7 3.5 9s-1 6.3-3.5 9c-2.5-2.7-3.5-5.7-3.5-9s1-6.3 3.5-9z",
+  coffee: "M4.5 9h12v6a5 5 0 0 1-5 5h-2a5 5 0 0 1-5-5zM16.5 10.5h1.5a2.5 2.5 0 0 1 0 5h-1.5M8 3.5v2.5M11.5 3.5v2.5",
+};
+for (const [k, d] of Object.entries(NODE_ICONS)) if (!ICON[k]) ICON[k] = `<svg viewBox="0 0 24 24" class="rp-ico"><path d="${d}"/></svg>`;
+/* A node's icon, in its color when it has one (its own or its category's). */
+function nodeIco(n) {
+  const c = nodeColor(n);
+  const svg = ICON[nodeIcon(n)];
+  return c ? svg.replace('class="rp-ico"', `class="rp-ico rp-c-${c}"`) : svg;
+}
 const SMART = {
   inbox: { label: "Inbox", icon: "inbox" },
   someday: { label: "Someday", icon: "hourglass" },
@@ -1660,7 +1765,7 @@ function projectCard(title, snap, opts = {}) {
   return `<div class="rp-proj ${open ? "rp-open" : ""} ${opts.dim ? "rp-dim" : ""}" draggable="true" data-project="${esc(title)}" data-entry="${esc(e ? e.uid : "")}"
       data-kind="${esc(opts.kind || "")}" data-pool="${esc(opts.poolTitle || "")}">
     <div class="rp-phead">${opts.expand === undefined ? `<button class="rp-tog" data-toggleopen="${esc(key)}" title="Show tasks">${ICON.chev}</button>` : ""}
-      ${ICON[node ? nodeIcon(node) : "flag"]}<span class="rp-plabel">${esc(node ? node.label : title)}</span>${node ? nodeDueChip(node) : ""}<span class="rp-count">${tasks.length}</span>
+      ${node ? nodeIco(node) : ICON.flag}<span class="rp-plabel">${esc(node ? node.label : title)}</span>${node ? nodeDueChip(node) : ""}<span class="rp-count">${tasks.length}</span>
       ${e ? `<button class="rp-act rp-pact" data-act="remove" title="Remove from this plan">×</button>` : ""}</div>
     ${body}</div>`;
 }
@@ -1797,7 +1902,7 @@ function sideProjects(snap, actions, stage) {
     const open = ui.open[key];
     const inner = open ? `<div class="rp-tbody">${n.children.filter((x) => !x.done).map(nodeTree).join("")}${n.tasks.map((t) => card(t.uid, snap, { compact: true, actions, dim: stage.task(t.uid) })).join("")}</div>` : "";
     return `<div class="rp-tnode"><div class="rp-trow rp-zone ${stage.project(n.title) ? "rp-dim" : ""}" draggable="true" data-project="${esc(n.title)}" data-kind="node" data-node="${esc(n.uid)}">
-        <button class="rp-tog ${open ? "rp-down" : ""}" data-toggleopen="${esc(key)}">${ICON.chev}</button>${ICON[nodeIcon(n)]}
+        <button class="rp-tog ${open ? "rp-down" : ""}" data-toggleopen="${esc(key)}">${ICON.chev}</button>${nodeIco(n)}
         <span class="rp-plabel">${esc(n.label)}</span>${nodeDueChip(n)}<span class="rp-count">${n.count || ""}</span></div>${inner}</div>`;
   };
   const inboxOpen = ui.open["s:inbox"];
@@ -1923,7 +2028,7 @@ function columnItems(org, key) {
   }
   return [];
 }
-const nodeIcon = (n) => (n.type === "category" ? "folder" : n.type === "milestone" ? "milestone" : "flag");
+const nodeIcon = (n) => n.icon || (n.type === "category" ? "folder" : n.type === "milestone" ? "milestone" : "flag");
 function nodeDueChip(n, short) {
   if (!n.due) return "";
   if (short) {
@@ -1939,12 +2044,12 @@ function nodeRow(item, org, selected, col) {
   const isSmart = item.type === "smart";
   const k = item.key.slice(2);
   const label = isSmart ? SMART[k].label : item.node.label;
-  const icon = isSmart ? SMART[k].icon : nodeIcon(item.node);
+  const iconHtml = isSmart ? ICON[SMART[k].icon] : nodeIco(item.node);
   const count = isSmart ? org[k].length : item.node.count;
   const drop = isSmart ? `data-kind="smart" data-smart="${k}"` : `data-kind="node" data-node="${esc(item.node.uid)}" draggable="true" data-project="${esc(item.node.title)}"`;
   return `<div class="rp-mitem rp-zone ${selected ? "rp-sel" : ""}" data-mkey="${esc(item.key)}" data-col="${col}" ${drop}>
     ${!isSmart && item.node.type !== "category" ? `<input type="checkbox" class="rp-check rp-ncheck" data-act="nodedone" data-node="${esc(item.node.uid)}" title="Mark ${item.node.type} done">` : ""}
-    ${ICON[icon]}<span class="rp-mlab">${esc(label)}</span>${!isSmart ? nodeDueChip(item.node, true) : ""}<span class="rp-mcount">${count || ""}</span>${!isSmart ? `<button class="rp-nmenu" data-act="nodemenu" data-node="${esc(item.node.uid)}" title="Type, done, open">⋯</button>` : ""}${ICON.chev}</div>`;
+    ${iconHtml}<span class="rp-mlab">${esc(label)}</span>${!isSmart ? nodeDueChip(item.node, true) : ""}<span class="rp-mcount">${count || ""}</span>${!isSmart ? `<button class="rp-nmenu" data-act="nodemenu" data-node="${esc(item.node.uid)}" title="Type, color, icon, goal, due date">⋯</button>` : ""}${ICON.chev}</div>`;
 }
 function taskDetail(uid, snap, org) {
   const task = snap.taskMap[uid];
@@ -3355,6 +3460,12 @@ function onPanelKeys(e) {
   const t = e.target;
   if (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable) return;
   if (t.closest && !t.closest(`#${PANEL_ID}`) && t !== document.body && t !== document.documentElement) return;
+  // ⌘Z works even when focus has dropped to the page (after a dialog closes, say).
+  if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "z") {
+    e.preventDefault();
+    e.stopPropagation();
+    return undo();
+  }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   let handled = false;
   if (e.key === "Escape") {
@@ -3528,6 +3639,20 @@ async function openNodeMenu(uid) {
   if (v.startsWith("type:")) {
     const type = v.slice(5);
     if (type !== n.type) await act(() => setNodeType(n, type), `make ${type}`);
+  } else if (v.startsWith("color:")) {
+    await act(() => setNodeAttr(n, "color", v.slice(6) || null), "color");
+  } else if (v.startsWith("icon:")) {
+    const ic = v.slice(5);
+    // Picking the default icon for its type clears the attribute.
+    const dflt = n.type === "category" ? "folder" : n.type === "milestone" ? "milestone" : "flag";
+    await act(() => setNodeAttr(n, "icon", ic === dflt ? null : ic), "icon");
+  } else if (v === "goal") {
+    const r = await pickGoal(`Time goal for “${n.label}”`, { goal: n.goal, limit: n.limit });
+    if (r)
+      await act(async () => {
+        await setNodeAttr(n, "goal", r.goal ? goalText(r.goal) : null);
+        await setNodeAttr(nodeByUid(n.uid) || n, "limit", r.limit ? goalText(r.limit) : null);
+      }, "time goal");
   } else if (v === "due") {
     const date = await pickDate(`Due date for “${n.label}”`, true);
     if (date !== undefined) await act(() => setNodeDue(n, date), "due date");
@@ -4417,6 +4542,19 @@ const CSS = `
 .rp-estpick{flex-wrap:wrap}
 .rp-estpick button.rp-on{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
 .rp-days .rp-section .rp-zone-title .rp-estsum{float:right;margin-left:6px}
+
+/* v0.39: node colors, icons, goals */
+.rp-ico[class*="rp-c-"]{stroke:var(--tbd)!important}
+.rp-mitem.rp-sel .rp-ico[class*="rp-c-"]{stroke:var(--paper)!important}
+.rp-mcol:not(.rp-active) .rp-mitem.rp-sel .rp-ico[class*="rp-c-"]{stroke:var(--tbd)!important}
+.rp-iconpick{flex-wrap:wrap;gap:4px!important;max-width:380px}
+.rp-iconpick button{width:34px;height:34px;padding:0!important;display:inline-flex;align-items:center;justify-content:center;border-radius:8px!important}
+.rp-iconpick .rp-ico{width:18px;height:18px;fill:none;stroke:var(--ink-2);stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.rp-iconpick button[class*="rp-c-"] .rp-ico{stroke:var(--tbd)}
+.rp-iconpick button.rp-on{border-color:var(--ink)!important;background:var(--tbg,var(--accent-soft))!important}
+.rp-modal .rp-swatches .rp-swatch{border-radius:50%!important}
+.rp-goalrow .rp-select{border-radius:999px}
+.rp-modal > .rp-hint{display:block;margin:12px 0 0}
 
 .rp-ts,.rp-mback,.rp-sdaypick{display:none}
 /* Touch screens: no hover tooltips. */

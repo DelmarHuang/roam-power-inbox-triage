@@ -1,6 +1,9 @@
 # Changelog
 
-## v0.34 (Dec 2, 2026), current
+## v0.35 (Dec 2, 2026), current
+- Fixed: in narrow windows the planner didn't open (or opened only over the left sidebar). It was making room for Roam's right sidebar, which in narrow layouts spans the screen even when closed. Now it only moves aside for a sidebar that's really open and leaves room. Likely the same reason it didn't open in the phone app.
+
+## v0.34 (Dec 2, 2026)
 - Tab tooltips: once one has appeared, moving to another tab shows its tooltip right away.
 - Undid v0.33's mobile changes; they didn't make it open in the phone app. Mobile stays on the roadmap.
 

@@ -1,5 +1,5 @@
 /*
- * Block & Conquer v0.34
+ * Block & Conquer v0.35
  * A Marvin-style planning layer for Roam Research.
  *
  *  Tasks        every open {{[[TODO]]}} in the graph, wherever it was written.
@@ -17,7 +17,7 @@
  *               ("9:00-11:00 Deep work"); grandchildren are ((task)) entries.
  *  Timers       child blocks of a day entry, Time Tracker format: `10:05` - `10:40` (**35'**)
  */
-const VERSION = "0.34"; // used in error messages; bump with the header line above
+const VERSION = "0.35"; // used in error messages; bump with the header line above
 
 
 const PANEL_ID = "rp-overlay";
@@ -1058,9 +1058,14 @@ function fitBesideSidebar() {
   const root = document.getElementById(PANEL_ID);
   if (!root) return;
   const sb = document.getElementById("right-sidebar");
-  const w = sb ? sb.getBoundingClientRect().width : 0;
-  root.style.right = w > 40 ? `${Math.round(w)}px` : "0px";
-  root.classList.toggle("rp-beside", w > 40);
+  const r = sb && sb.offsetParent !== null ? sb.getBoundingClientRect() : null;
+  const w = r ? r.width : 0;
+  // Only sit beside a sidebar that is really showing at the right edge and still leaves the planner room.
+  // In narrow windows (and Roam's phone app) that element can span most of the screen even when closed;
+  // making room for it squeezed the planner to nothing.
+  const beside = w > 40 && Math.abs(r.right - window.innerWidth) < 4 && window.innerWidth - w >= 640;
+  root.style.right = beside ? `${Math.round(w)}px` : "0px";
+  root.classList.toggle("rp-beside", beside);
 }
 
 /* ------------------------------------------------------ time-block editing */

@@ -1,5 +1,5 @@
 /*
- * Block & Conquer v0.34
+ * Block & Conquer v0.35
  * A Marvin-style planning layer for Roam Research.
  *
  *  Tasks        every open {{[[TODO]]}} in the graph, wherever it was written.
@@ -17,7 +17,7 @@
  *               ("9:00-11:00 Deep work"); grandchildren are ((task)) entries.
  *  Timers       child blocks of a day entry, Time Tracker format: `10:05` - `10:40` (**35'**)
  */
-const VERSION = "0.34"; // used in error messages; bump with the header line above
+const VERSION = "0.35"; // used in error messages; bump with the header line above
 
 
 const PANEL_ID = "rp-overlay";

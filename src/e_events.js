@@ -941,22 +941,19 @@ function onContextMenu(e) {
   openNodeMenu(el.dataset.node);
 }
 
-function openPanel(view) {
-  try {
-    openPanelInner(view);
-  } catch (e) {
-    // No console on a phone: say what went wrong on screen.
-    console.error("[block-and-conquer] open", e);
-    const box = document.createElement("div");
-    box.className = "rp-openerr";
-    box.textContent = `Block & Conquer v${VERSION} couldn't open: ${e && e.message}`;
-    box.addEventListener("click", () => box.remove());
-    document.body.appendChild(box);
-    setTimeout(() => box.remove(), 12000);
+/* Tab tooltips wait 1.5s the first time; once one has shown, moving along the tabs shows each at once. */
+let tipTimer = null;
+function onTipHover(e) {
+  const tabs = e.target.closest && e.target.closest(".rp-viewtabs");
+  if (tabs) {
+    if (!tabs.classList.contains("rp-tipwarm") && !tipTimer) tipTimer = setTimeout(() => tabs.classList.add("rp-tipwarm"), 1500);
+    return;
   }
+  clearTimeout(tipTimer);
+  tipTimer = null;
+  document.querySelector(`#${PANEL_ID} .rp-viewtabs`)?.classList.remove("rp-tipwarm");
 }
-function openPanelInner(view) {
-  if (!document.getElementById(PANEL_ID)) ui.openedAt = Date.now();
+function openPanel(view) {
   if (view) {
     ui.view = view;
     ui.date = today();
@@ -968,10 +965,9 @@ function openPanelInner(view) {
     root.lang = document.documentElement.lang || "en"; // lets long words hyphenate in narrow columns
     root.id = PANEL_ID;
     root.innerHTML = `<div class="rp-panel"></div>`;
-    // Clicking the dark backdrop closes the planner, but not in the first moments: on a phone the tap that opened it
-    // arrives again as a mouse press on the backdrop.
-    root.addEventListener("mousedown", (e) => e.target === root && Date.now() - (ui.openedAt || 0) > 600 && closePanel());
+    root.addEventListener("mousedown", (e) => e.target === root && closePanel());
     root.addEventListener("click", onClick);
+    root.addEventListener("mouseover", onTipHover);
     window.addEventListener("contextmenu", onPanelContextMenu, true);
     root.addEventListener("keydown", onKeydown);
     root.addEventListener("input", onInput);
@@ -1088,17 +1084,7 @@ function addSidebarLink() {
   el.id = SIDEBAR_ID;
   el.className = anchor.className;
   el.innerHTML = `<span class="rp-sbicon">${TOPBAR_SVG}</span><span>Block &amp; Conquer</span>`;
-  // Mobile sidebars can close on touch before a click arrives, so open on pointerup too (once).
-  let opened = 0;
-  const go = (ev) => {
-    if (Date.now() - opened < 600) return;
-    opened = Date.now();
-    ev.preventDefault();
-    ev.stopPropagation();
-    openPanel(ui.view || "day");
-  };
-  el.addEventListener("pointerup", go);
-  el.addEventListener("click", go);
+  el.addEventListener("click", () => openPanel(ui.view || "day"));
   anchor.insertAdjacentElement("afterend", el);
 }
 function watchSidebar() {

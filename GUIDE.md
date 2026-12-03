@@ -55,10 +55,6 @@ Press ▶ on a task in a time block to start a timer, and ■ to stop it. Timers
 
 - **From anywhere in Roam.** With the cursor in a block, use the command palette or the block's right-click menu: *Plan for today*, *Plan for tomorrow*, *Plan for a day…*, *Add to this week*, *Add to this month*, *Set due date…*.
 
-### On a phone
-
-In Roam's mobile app, open Block & Conquer from its link in the left sidebar. It fills the screen; the tabs scroll sideways (Close and Undo are at the end of that row), and each task's **⋮** opens its details. This is an early layout, so expect rough edges.
-
 ## Where things live in your graph
 
 Everything is plain Roam blocks and pages, so your plans are readable and editable without the extension. Block & Conquer's pages share one namespace, `Block & Conquer/` by default.

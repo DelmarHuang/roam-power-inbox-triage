@@ -1,6 +1,10 @@
 # Changelog
 
-## v0.33 (Dec 2, 2026), current
+## v0.34 (Dec 2, 2026), current
+- Tab tooltips: once one has appeared, moving to another tab shows its tooltip right away.
+- Undid v0.33's mobile changes; they didn't make it open in the phone app. Mobile stays on the roadmap.
+
+## v0.33 (Dec 2, 2026)
 - Tab tooltips are now a small card (tab name, then what it's for) that fades in only after you've rested on a tab for about a second and a half, so they stay out of the way once you know the tabs.
 - Opens on phones: the planner now sits above Roam's mobile menus, opens on a tap, and shows an error on screen if anything goes wrong. A first phone layout: full screen, tabs scroll sideways, one column.
 

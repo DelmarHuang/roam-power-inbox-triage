@@ -1,6 +1,10 @@
 # Changelog
 
-## v0.32 (Dec 2, 2026), current
+## v0.33 (Dec 2, 2026), current
+- Tab tooltips are now a small card (tab name, then what it's for) that fades in only after you've rested on a tab for about a second and a half, so they stay out of the way once you know the tabs.
+- Opens on phones: the planner now sits above Roam's mobile menus, opens on a tap, and shows an error on screen if anything goes wrong. A first phone layout: full screen, tabs scroll sideways, one column.
+
+## v0.32 (Dec 2, 2026)
 - Today: each time block has its own "+ Add a task" line. Type and press Enter to add a task straight into that block; the cursor stays there for the next one.
 - Tab tooltips are drawn by Block & Conquer itself (Roam wasn't showing the browser's own).
 - Removed the one-time Day plan conversion from v0.31; it has done its job.

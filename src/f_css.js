@@ -18,7 +18,7 @@ const CSS = `
     --warn:#F08C74; --warn-soft:rgba(240,140,116,.12); --amber:#E8B85A; --amber-soft:rgba(232,184,90,.14); --shadow:0 10px 30px rgba(0,0,0,.45);
   }
 }
-#${PANEL_ID}{position:fixed;inset:0;z-index:20;background:rgba(16,19,24,.38);display:flex;align-items:center;justify-content:center;outline:none}
+#${PANEL_ID}{position:fixed;inset:0;z-index:9000;background:rgba(16,19,24,.38);display:flex;align-items:center;justify-content:center;outline:none}
 #${PANEL_ID} *{box-sizing:border-box}
 #${PANEL_ID} .rp-panel{background:var(--paper);color:var(--ink);font-family:var(--body);font-size:14px;line-height:1.4;width:min(1440px,96vw);height:92vh;border-radius:12px;box-shadow:var(--shadow);display:flex;flex-direction:column;overflow:hidden}
 :where(#${PANEL_ID}) button{font:inherit;color:inherit}
@@ -534,18 +534,49 @@ const CSS = `
 .rp-dedit{flex:none;margin-left:auto;align-self:center}
 
 /* v0.32: tab tooltips (drawn by us; Roam doesn't show native ones here), add-to-block inputs */
-.rp-viewtabs [data-tip]{position:relative}
-.rp-viewtabs [data-tip]:hover::after{content:attr(data-tip);position:absolute;top:calc(100% + 10px);left:0;width:max-content;max-width:300px;white-space:normal;text-align:left;
-  background:var(--ink);color:var(--paper);font:400 12.5px/1.4 var(--body);padding:7px 10px;border-radius:7px;box-shadow:var(--shadow);z-index:80;pointer-events:none;opacity:0;animation:rp-tip .15s ease-out .8s forwards}
-@keyframes rp-tip{to{opacity:1}}
+.rp-viewtabs .rp-pill{position:relative}
+.rp-tip{position:absolute;top:calc(100% + 12px);left:50%;width:250px;margin-left:-125px;box-sizing:border-box;padding:10px 12px;border-radius:10px;
+  background:var(--sheet);color:var(--ink-2);border:1px solid var(--rule);box-shadow:0 12px 32px rgba(28,34,48,.16),0 2px 6px rgba(28,34,48,.08);
+  font:400 12.5px/1.45 var(--body);text-align:left;white-space:normal;text-transform:none;letter-spacing:0;z-index:80;pointer-events:none;
+  opacity:0;visibility:hidden;transform:translateY(-4px);transition:opacity .18s ease,transform .18s ease,visibility 0s linear .18s}
+.rp-tip b{display:block;font:600 13px/1.3 var(--body);color:var(--ink);margin-bottom:3px}
+.rp-tip::before{content:"";position:absolute;top:-6px;left:50%;margin-left:-6px;width:10px;height:10px;background:var(--sheet);border-left:1px solid var(--rule);border-top:1px solid var(--rule);transform:rotate(45deg)}
+.rp-viewtabs .rp-pill:first-child .rp-tip{left:0;margin-left:0}
+.rp-viewtabs .rp-pill:first-child .rp-tip::before{left:28px}
+.rp-viewtabs .rp-pill:hover .rp-tip{opacity:1;visibility:visible;transform:none;transition:opacity .2s ease 1.5s,transform .2s ease 1.5s,visibility 0s linear 1.5s}
 .rp-secadd{display:block;width:100%;box-sizing:border-box;margin:4px 0 0;padding:4px 8px;border:1px dashed transparent;border-radius:6px;background:transparent;font:inherit;font-size:13px;color:var(--ink);outline:none}
 .rp-secadd::placeholder{color:var(--ink-3);opacity:.55}
 .rp-section:hover .rp-secadd::placeholder{opacity:1}
 .rp-secadd:focus{border-color:var(--accent);background:var(--sheet)}
 .rp-secadd:focus::placeholder{opacity:.6}
 
+.rp-openerr{position:fixed;left:12px;right:12px;bottom:12px;z-index:9200;background:#B4452C;color:#fff;padding:10px 14px;border-radius:10px;font:500 14px/1.4 system-ui,sans-serif}
+/* Phone-sized screens: full screen, tabs scroll sideways, one column. A starting point for a real mobile layout. */
+@media (max-width: 760px){
+  #${PANEL_ID}{align-items:stretch;justify-content:stretch}
+  #${PANEL_ID} .rp-panel{width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;border-radius:0!important;margin:0!important}
+  #${PANEL_ID} .rp-header{padding:10px 12px 8px}
+  #${PANEL_ID} .rp-hrow{height:auto;flex-wrap:wrap;gap:6px}
+  #${PANEL_ID} .rp-big{font-size:28px}
+  #${PANEL_ID} .rp-runbar{max-width:100%}
+  #${PANEL_ID} .rp-controls{overflow-x:auto;-webkit-overflow-scrolling:touch;padding-bottom:4px}
+  #${PANEL_ID} .rp-cols{flex-direction:column}
+  #${PANEL_ID} .rp-left{display:none}
+  #${PANEL_ID} .rp-right{padding:10px 12px}
+  #${PANEL_ID} .rp-days{flex-direction:column}
+  #${PANEL_ID} .rp-dcol{min-width:0}
+  #${PANEL_ID} .rp-miller .rp-mcol{width:85vw}
+  #${PANEL_ID} .rp-cols{width:100%;min-width:0}
+  #${PANEL_ID} .rp-right{width:100%;max-width:none;box-sizing:border-box;min-width:0}
+  #${PANEL_ID} .rp-body{min-width:0;overflow-x:hidden}
+  /* No hover on a phone: show just the ⋮ button, which opens everything else. */
+  #${PANEL_ID} .rp-actions{display:flex;position:static;box-shadow:none;background:none;flex:none;align-self:center;transform:none}
+  #${PANEL_ID} .rp-actions .rp-act:not(.rp-kebab){display:none}
+  #${PANEL_ID} .rp-kebab{font-size:18px;padding:4px 8px!important}
+}
+
 /* modals */
-.rp-modal-bg{position:fixed;inset:0;z-index:30;background:rgba(16,19,24,.3);display:flex;align-items:center;justify-content:center;font-family:var(--body)}
+.rp-modal-bg{position:fixed;inset:0;z-index:9100;background:rgba(16,19,24,.3);display:flex;align-items:center;justify-content:center;font-family:var(--body)}
 .rp-modal{background:var(--sheet);color:var(--ink);border:1px solid var(--rule);border-radius:12px;padding:18px 20px;min-width:340px;box-shadow:var(--shadow)}
 .rp-modal-title{font-family:var(--display);font-weight:700;font-size:22px;margin-bottom:10px}
 .rp-row{display:flex;gap:6px;margin-top:8px;align-items:center}

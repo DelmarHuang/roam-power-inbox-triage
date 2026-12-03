@@ -19,7 +19,7 @@ A task can be planned for a month, a week and a day at the same time. Planning m
 - **Master list.** Every open task in Finder-style columns (category › project › milestone › task), or as a board grouped by due date. Select a task to see its details, or delete it. Click **Planned** to plan it for a day, a week or a month in one click. Use the arrow keys to move around; press T to add a task, P a project, M a milestone or C a category to whatever you're looking at. Use a project's **⋯** menu (or right-click) to make it a category, project or milestone, give it a color, an icon, a time goal or a due date, or mark it done. Projects without a color of their own use their category's. A time goal is at least (or, as a limit, at most) so much time a day, week or month; Stats shows your progress.
 - **Months.** Twelve months at a glance, each with its plan and a mini calendar.
 - **Weeks.** Weeks laid out as a calendar, with the month plans in between.
-- **Schedule.** The week's time blocks, with templates.
+- **Schedule.** The week's time blocks, with templates. A strip above the grid totals the week's time in each kind of block (Deep work, Admin…). Click a total to give that kind of block a weekly goal or limit, and the strip shows how far off you are while you lay out the week.
 - **Days.** The seven days of the week side by side, with their time blocks.
 
 ![Days: the week's days side by side, with their time blocks](https://raw.githubusercontent.com/ymshulman/roam-block-and-conquer/main/docs/screenshots/days.png)
@@ -76,7 +76,7 @@ Everything is plain Roam blocks and pages, so your plans are readable and editab
 | Month and week plans | One page per year, such as `Block & Conquer/2026`, with blocks like `December` and `Week 49 · Nov 29 – Dec 5` holding `((task))` references and `[[Project]]` links. |
 | Day plans and time blocks | A "Day plan" heading (H2) on the daily note, with time blocks under it as H3 headings (`9:00-11:00 Deep work`) and `((task))` references under those. |
 | New tasks typed into the planner | Under a "Tasks added today" block at the end of that day's daily note. |
-| Schedule templates | `Block & Conquer/Schedule templates`: template › weekday (or Weekdays / Weekend / Default) › time blocks. |
+| Schedule templates | `Block & Conquer/Schedule templates`: template › weekday (or Weekdays / Weekend / Default) › time blocks. Weekly goals for kinds of blocks are on the same page, under "Goals for time blocks" (`Deep work: at least 15h a week`). |
 | Time logs | Under the task's entry in a day plan: `` `10:05` - `10:40` (**35'**) ``. |
 | Due date, Someday, project | On the task line in plain English: `due [[December 15th, 2026]]`, `#someday`, `#[[Writing]]`. |
 

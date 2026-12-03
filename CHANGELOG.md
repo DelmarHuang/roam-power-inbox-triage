@@ -1,6 +1,10 @@
 # Changelog
 
-## v0.39 (Dec 3, 2026), current
+## v0.40 (Dec 3, 2026), current
+- Schedule: a strip above the grid adds up the week's time in each kind of block (Deep work 15h, Admin 3h…), updating as you add, move and resize blocks. Click a total to give that kind of block a weekly goal (at least) or limit (at most); the strip then shows how far off you are ("5h short of 20h", "1h over the 2h limit"). Hide it with its Hide button.
+- Block goals are saved on the Schedule templates page, under "Goals for time blocks" (`Deep work: at least 15h a week`).
+
+## v0.39 (Dec 3, 2026)
 - Categories, projects and milestones can have a color, an icon and a time goal, from their ⋯ menu in the Master list (one click each). Projects without a color of their own use their category's. Icons replace the plain folder and flag wherever the node shows up.
 - Time goals: at least so much time per day, week or month, and/or at most so much (a limit). Stats (coming next) shows progress.
 - They're saved in Roam as lines under the entry on the Projects page: `Color:: violet`, `Icon:: book`, `Goal:: 5h / week`, `Limit:: 4h / week`.

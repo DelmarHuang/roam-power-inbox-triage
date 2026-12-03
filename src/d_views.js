@@ -219,11 +219,60 @@ function viewSchedule(snap) {
   let hours = "";
   for (let h = dayStartHour(); h < dayEndHour(); h++) hours += `<div class="rp-hour" style="height:${60 * PPM}px"><span>${hourLabel(h)}</span></div>`;
   const ghostNote = !def ? `<div class="rp-schnote">Days with no blocks show your default sections (${esc(setting("defaultSections", "Anytime"))}) in the other views. Make a template the default to use it instead.</div>` : "";
-  return `<div class="rp-single rp-sched">${tbar}${ghostNote}<div class="rp-sdaypick">${pick}</div>
+  return `<div class="rp-single rp-sched">${tbar}${ghostNote}${weekBudget(ws, snap)}<div class="rp-sdaypick">${pick}</div>
     <div class="rp-sgrid-head"><div class="rp-sgut"></div>${heads}</div>
     <div class="rp-sgrid-head rp-untimed"><div class="rp-sgut"><span>No time</span></div>${untimed}</div>
     <div class="rp-scroll rp-sbody" data-scroll="sched"><div class="rp-sgrid" style="height:${height}px"><div class="rp-sgut rp-hours">${hours}</div>${cols}</div></div>
   </div>`;
+}
+
+/* The week's time in each kind of block (as drawn: real blocks, and the default template on days without a plan),
+ * with weekly goals and limits set by clicking a total. */
+function weekBlockTotals(ws, snap) {
+  const totals = {};
+  for (let i = 0; i < 7; i++) {
+    const d = addDays(ws, i);
+    const plan = snap.plans[ymd(d)];
+    const secs = plan ? plan.sections : sectionsFor(d).map((l) => parseBlock(l));
+    for (const s of secs) {
+      if (s.start == null) continue;
+      const k = colorKey(s.name);
+      (totals[k] = totals[k] || { name: s.name, mins: 0 }).mins += s.end - s.start;
+    }
+  }
+  return totals;
+}
+function goalStatus(mins, g, kind, full) {
+  if (kind === "goal") return mins >= g.mins ? { text: full ? "goal met ✓" : "met ✓", ok: true } : { text: `${fmtDur(g.mins - mins)} short of ${fmtDur(g.mins)}`, ok: false };
+  return mins <= g.mins ? { text: `under the ${fmtDur(g.mins)} limit`, ok: true } : { text: `${fmtDur(mins - g.mins)} over the ${fmtDur(g.mins)} limit`, ok: false, over: true };
+}
+function weekBudget(ws, snap) {
+  const totals = weekBlockTotals(ws, snap);
+  const goals = getBlockGoals();
+  for (const [k, g] of Object.entries(goals)) if (!totals[k]) totals[k] = { name: g.name, mins: 0 };
+  const list = Object.entries(totals).sort((a, b) => !!(goals[b[0]]) - !!(goals[a[0]]) || b[1].mins - a[1].mins);
+  if (!list.length) return "";
+  const all = list.reduce((n, [, t]) => n + t.mins, 0);
+  const hidden = setting("budgetHidden", false) === true;
+  const chips = list
+    .map(([k, t]) => {
+      const g = goals[k] || {};
+      const rows = [];
+      let bar = "";
+      for (const kind of ["goal", "limit"]) {
+        if (!g[kind]) continue;
+        const st = goalStatus(t.mins, g[kind], kind, true);
+        rows.push(`<span class="${st.ok ? "" : "rp-bwarn"}">${esc(st.text)}</span>`);
+        if (!bar) bar = `<span class="rp-bbar"><i style="width:${Math.min(100, Math.round((t.mins / g[kind].mins) * 100))}%"></i></span>`;
+      }
+      return `<button class="rp-bchip ${colorCls(t.name)} ${rows.length ? "rp-bhasgoal" : ""}" data-bgoal="${esc(t.name)}" title="${rows.length ? "Change the goal or limit" : "Set a weekly goal or limit"} for ${esc(t.name)}">
+        <span class="rp-bname">${esc(t.name)}</span><b>${fmtDur(t.mins)}</b>${bar}${rows.length ? `<span class="rp-bstat">${rows.join(" · ")}</span>` : `<span class="rp-bplus">+ goal</span>`}</button>`;
+    })
+    .join("");
+  return `<div class="rp-budget ${hidden ? "rp-bhidden" : ""}">
+    <div class="rp-budhead"><span class="rp-colhead rp-inline">This week's blocks</span><span class="rp-hint">${fmtDur(all)} blocked · click a total to set a weekly goal or limit</span>
+      <button class="rp-pill rp-tiny" data-act-global="togglebudget">${hidden ? "Show" : "Hide"}</button></div>
+    ${hidden ? "" : `<div class="rp-bchips">${chips}</div>`}</div>`;
 }
 
 /* Edit a time block: name, start, end, or delete. Resolves to {name,start,end} | "delete" | undefined. */

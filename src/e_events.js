@@ -177,6 +177,7 @@ async function onClick(e) {
   }
   if ((el = closestData(t, "tpl"))) return onTemplate(el.dataset.tpl);
   if ((el = closestData(t, "proc"))) return onProc(el.dataset.proc);
+  if ((el = closestData(t, "bgoal"))) return editBlockGoal(el.dataset.bgoal);
   if ((el = closestData(t, "tbedit"))) return editTimeBlock(el.dataset.tbedit, parseYmd(el.dataset.date));
   if ((el = closestData(t, "tbadd"))) return addTimeBlock(parseYmd(el.dataset.tbadd));
   if ((el = closestData(t, "act-global"))) return onGlobal(el.dataset.actGlobal);
@@ -390,6 +391,15 @@ async function onTemplate(kind) {
   return act(() => loadTemplate(tpl, ws, kind === "replace" ? "replace" : "merge"), "apply template");
 }
 
+async function editBlockGoal(name) {
+  const g = getBlockGoals()[colorKey(name)] || {};
+  const r = await pickGoal(`${name}: time each week`, { goal: g.goal, limit: g.limit }, true, `Counts every block called “${name}”.`);
+  if (!r) return;
+  return act(async () => {
+    await setBlockGoal(name, "goal", r.goal ? r.goal.mins : null);
+    await setBlockGoal(name, "limit", r.limit ? r.limit.mins : null);
+  }, "block goal");
+}
 async function addTimeBlock(date) {
   const r = await editBlockModal({ name: "", start: null, end: null, entries: [], isNew: true });
   if (!r || r === "delete") return;
@@ -416,6 +426,10 @@ async function onGlobal(a) {
   if (a === "close") return closePanel();
   if (a === "refresh") {
     invalidate();
+    return render();
+  }
+  if (a === "togglebudget") {
+    extAPI.settings.set("budgetHidden", !(setting("budgetHidden", false) === true));
     return render();
   }
   if (a === "toggledue") {

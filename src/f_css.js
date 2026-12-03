@@ -578,6 +578,27 @@ const CSS = `
 .rp-goalrow .rp-select{border-radius:999px}
 .rp-modal > .rp-hint{display:block;margin:12px 0 0}
 
+/* v0.40: week budget on Schedule */
+.rp-budget{margin:0 0 10px;padding:10px 12px;border:1px solid var(--rule);border-radius:10px;background:var(--sheet)}
+.rp-budget.rp-bhidden{padding:6px 12px}
+.rp-budhead{display:flex;align-items:center;gap:10px}
+.rp-budhead .rp-hint{margin-left:0;flex:1}
+.rp-bchips{display:flex;flex-wrap:wrap;align-items:flex-start;gap:6px;margin-top:8px}
+.rp-bchip{display:inline-flex;flex-wrap:wrap;align-items:baseline;gap:3px 8px;max-width:240px;padding:4px 10px;border-radius:8px;border:1px solid var(--rule);border-left:3px solid var(--accent);background:var(--paper);cursor:pointer;text-align:left;font-size:12.5px;color:var(--ink)}
+.rp-bchip:hover{border-color:var(--ink-3)}
+.rp-bchip[class*="rp-c-"]{background:var(--tbg);border-color:transparent;border-left-color:var(--tbd);color:var(--tink)}
+.rp-bchip b{margin-left:auto;font-variant-numeric:tabular-nums}
+.rp-bhasgoal{min-width:180px;padding:6px 10px}
+.rp-bchip:not(.rp-bhasgoal) .rp-bplus{display:none}
+.rp-bchip:not(.rp-bhasgoal):hover .rp-bplus{display:inline}
+.rp-bbar{flex:1 1 100%;height:4px;border-radius:2px;background:rgba(28,34,48,.12);overflow:hidden}
+.rp-bbar i{display:block;height:100%;background:var(--tbd,var(--accent))}
+.rp-bstat{flex:1 1 100%;font-size:11px;font-weight:600}
+.rp-bwarn{color:var(--warn)}
+.rp-bplus{font-size:11px;color:var(--ink-3);opacity:0;transition:opacity .1s}
+.rp-bchip:hover .rp-bplus{opacity:1}
+@media (hover: none){ .rp-bplus{opacity:.7} }
+
 .rp-ts,.rp-mback,.rp-sdaypick{display:none}
 /* Touch screens: no hover tooltips. */
 @media (hover: none){

@@ -1,5 +1,5 @@
 /*
- * Block & Conquer v0.39
+ * Block & Conquer v0.40
  * A Marvin-style planning layer for Roam Research.
  *
  *  Tasks        every open {{[[TODO]]}} in the graph, wherever it was written.
@@ -17,7 +17,7 @@
  *               ("9:00-11:00 Deep work"); grandchildren are ((task)) entries.
  *  Timers       child blocks of a day entry, Time Tracker format: `10:05` - `10:40` (**35'**)
  */
-const VERSION = "0.39"; // used in error messages; bump with the header line above
+const VERSION = "0.40"; // used in error messages; bump with the header line above
 
 
 const PANEL_ID = "rp-overlay";
@@ -534,7 +534,7 @@ function getTemplates() {
   const pageUid = pageUidByTitle(templatesTitle());
   if (!pageUid) return [];
   return childrenOf(pageUid)
-    .filter((t) => t.string.trim())
+    .filter((t) => t.string.trim() && t.string.trim() !== BLOCK_GOALS_LABEL)
     .map((t) => {
       const days = {};
       for (const d of childrenOf(t.uid)) {
@@ -543,6 +543,26 @@ function getTemplates() {
       }
       return { uid: t.uid, name: plain(t.string), days };
     });
+}
+/* Weekly goals for kinds of time blocks, by block name, on the templates page:
+ *   Goals for time blocks
+ *     Deep work: at least 15h a week
+ *     Admin: at most 4h a week */
+const BLOCK_GOALS_LABEL = "Goals for time blocks";
+const BLOCK_GOAL_RE = /^(.+?):\s*at (least|most)\s+(\S+)\s+(?:a|per|\/)\s*week\s*$/i;
+function getBlockGoals() {
+  const out = {};
+  const pageUid = pageUidByTitle(templatesTitle());
+  const holder = pageUid && childrenOf(pageUid).find((c) => c.string.trim() === BLOCK_GOALS_LABEL);
+  if (!holder) return out;
+  for (const c of childrenOf(holder.uid)) {
+    const m = c.string.trim().match(BLOCK_GOAL_RE);
+    const mins = m && parseEstimate(`~${m[3]}`);
+    if (!mins) continue;
+    const g = (out[colorKey(m[1])] = out[colorKey(m[1])] || { name: m[1].trim() });
+    g[m[2].toLowerCase() === "least" ? "goal" : "limit"] = { mins, per: "week", uid: c.uid };
+  }
+  return out;
 }
 const defaultTemplate = () => {
   const name = setting("defaultTemplate", "");
@@ -1184,6 +1204,17 @@ async function updateTimeBlock(uid, fromDate, toDate, start, end, name) {
   await reorderSections(toDate);
 }
 
+/* Set or clear a block name's weekly goal (kind "goal") or limit ("limit"). */
+async function setBlockGoal(name, kind, mins) {
+  const cur = getBlockGoals()[colorKey(name)]?.[kind];
+  const line = mins ? `${name}: at ${kind === "goal" ? "least" : "most"} ${estText(mins)} a week` : null;
+  if (cur) return line ? updateBlock(cur.uid, line) : deleteBlock(cur.uid);
+  if (!line) return;
+  const pageUid = await ensureTemplatesPage();
+  let holder = childrenOf(pageUid).find((c) => c.string.trim() === BLOCK_GOALS_LABEL);
+  const hUid = holder ? holder.uid : await createBlock(pageUid, BLOCK_GOALS_LABEL);
+  await createBlock(hUid, line);
+}
 async function ensureTemplatesPage() {
   return ensurePage(templatesTitle());
 }
@@ -1552,14 +1583,15 @@ function nodeMenu(n) {
   );
 }
 /* At least / at most so much time per day, week or month. Resolves to {goal, limit} or undefined. */
-function pickGoal(title, cur) {
+function pickGoal(title, cur, weekOnly, note) {
+  const per = (k, g) =>
+    weekOnly ? `<span>a week</span><input type="hidden" data-p="${k}" value="week">` : `<span>per</span><select class="rp-select" data-p="${k}">${GOAL_PERS.map((p) => `<option ${(g ? g.per : "week") === p ? "selected" : ""}>${p}</option>`).join("")}</select>`;
   const row = (k, label, g) => `<div class="rp-row rp-goalrow"><span style="width:64px">${label}</span>
-      <input class="rp-date" data-f="${k}" value="${g ? estText(g.mins) : ""}" placeholder="e.g. 5h" style="width:90px">
-      <span>per</span><select class="rp-select" data-p="${k}">${GOAL_PERS.map((p) => `<option ${(g ? g.per : "week") === p ? "selected" : ""}>${p}</option>`).join("")}</select></div>`;
+      <input class="rp-date" data-f="${k}" value="${g ? estText(g.mins) : ""}" placeholder="e.g. 5h" style="width:90px">${per(k, g)}</div>`;
   return modal(
     `<div class="rp-modal-title">${esc(title)}</div>
      ${row("goal", "At least", cur.goal)}${row("limit", "At most", cur.limit)}
-     <div class="rp-hint" style="margin-top:8px">Leave one empty to have no goal or no limit. Stats shows your progress.</div>
+     <div class="rp-hint" style="margin-top:8px">${note ? `${esc(note)} ` : ""}Leave one empty to have no goal or no limit. Stats shows your progress.</div>
      <div class="rp-row"><span style="flex:1"></span><button data-v="cancel">Cancel</button><button class="rp-primary" data-v="save">Save</button></div>`,
     (bg, done) => {
       const read = (k) => {
@@ -2395,11 +2427,60 @@ function viewSchedule(snap) {
   let hours = "";
   for (let h = dayStartHour(); h < dayEndHour(); h++) hours += `<div class="rp-hour" style="height:${60 * PPM}px"><span>${hourLabel(h)}</span></div>`;
   const ghostNote = !def ? `<div class="rp-schnote">Days with no blocks show your default sections (${esc(setting("defaultSections", "Anytime"))}) in the other views. Make a template the default to use it instead.</div>` : "";
-  return `<div class="rp-single rp-sched">${tbar}${ghostNote}<div class="rp-sdaypick">${pick}</div>
+  return `<div class="rp-single rp-sched">${tbar}${ghostNote}${weekBudget(ws, snap)}<div class="rp-sdaypick">${pick}</div>
     <div class="rp-sgrid-head"><div class="rp-sgut"></div>${heads}</div>
     <div class="rp-sgrid-head rp-untimed"><div class="rp-sgut"><span>No time</span></div>${untimed}</div>
     <div class="rp-scroll rp-sbody" data-scroll="sched"><div class="rp-sgrid" style="height:${height}px"><div class="rp-sgut rp-hours">${hours}</div>${cols}</div></div>
   </div>`;
+}
+
+/* The week's time in each kind of block (as drawn: real blocks, and the default template on days without a plan),
+ * with weekly goals and limits set by clicking a total. */
+function weekBlockTotals(ws, snap) {
+  const totals = {};
+  for (let i = 0; i < 7; i++) {
+    const d = addDays(ws, i);
+    const plan = snap.plans[ymd(d)];
+    const secs = plan ? plan.sections : sectionsFor(d).map((l) => parseBlock(l));
+    for (const s of secs) {
+      if (s.start == null) continue;
+      const k = colorKey(s.name);
+      (totals[k] = totals[k] || { name: s.name, mins: 0 }).mins += s.end - s.start;
+    }
+  }
+  return totals;
+}
+function goalStatus(mins, g, kind, full) {
+  if (kind === "goal") return mins >= g.mins ? { text: full ? "goal met ✓" : "met ✓", ok: true } : { text: `${fmtDur(g.mins - mins)} short of ${fmtDur(g.mins)}`, ok: false };
+  return mins <= g.mins ? { text: `under the ${fmtDur(g.mins)} limit`, ok: true } : { text: `${fmtDur(mins - g.mins)} over the ${fmtDur(g.mins)} limit`, ok: false, over: true };
+}
+function weekBudget(ws, snap) {
+  const totals = weekBlockTotals(ws, snap);
+  const goals = getBlockGoals();
+  for (const [k, g] of Object.entries(goals)) if (!totals[k]) totals[k] = { name: g.name, mins: 0 };
+  const list = Object.entries(totals).sort((a, b) => !!(goals[b[0]]) - !!(goals[a[0]]) || b[1].mins - a[1].mins);
+  if (!list.length) return "";
+  const all = list.reduce((n, [, t]) => n + t.mins, 0);
+  const hidden = setting("budgetHidden", false) === true;
+  const chips = list
+    .map(([k, t]) => {
+      const g = goals[k] || {};
+      const rows = [];
+      let bar = "";
+      for (const kind of ["goal", "limit"]) {
+        if (!g[kind]) continue;
+        const st = goalStatus(t.mins, g[kind], kind, true);
+        rows.push(`<span class="${st.ok ? "" : "rp-bwarn"}">${esc(st.text)}</span>`);
+        if (!bar) bar = `<span class="rp-bbar"><i style="width:${Math.min(100, Math.round((t.mins / g[kind].mins) * 100))}%"></i></span>`;
+      }
+      return `<button class="rp-bchip ${colorCls(t.name)} ${rows.length ? "rp-bhasgoal" : ""}" data-bgoal="${esc(t.name)}" title="${rows.length ? "Change the goal or limit" : "Set a weekly goal or limit"} for ${esc(t.name)}">
+        <span class="rp-bname">${esc(t.name)}</span><b>${fmtDur(t.mins)}</b>${bar}${rows.length ? `<span class="rp-bstat">${rows.join(" · ")}</span>` : `<span class="rp-bplus">+ goal</span>`}</button>`;
+    })
+    .join("");
+  return `<div class="rp-budget ${hidden ? "rp-bhidden" : ""}">
+    <div class="rp-budhead"><span class="rp-colhead rp-inline">This week's blocks</span><span class="rp-hint">${fmtDur(all)} blocked · click a total to set a weekly goal or limit</span>
+      <button class="rp-pill rp-tiny" data-act-global="togglebudget">${hidden ? "Show" : "Hide"}</button></div>
+    ${hidden ? "" : `<div class="rp-bchips">${chips}</div>`}</div>`;
 }
 
 /* Edit a time block: name, start, end, or delete. Resolves to {name,start,end} | "delete" | undefined. */
@@ -2875,6 +2956,7 @@ async function onClick(e) {
   }
   if ((el = closestData(t, "tpl"))) return onTemplate(el.dataset.tpl);
   if ((el = closestData(t, "proc"))) return onProc(el.dataset.proc);
+  if ((el = closestData(t, "bgoal"))) return editBlockGoal(el.dataset.bgoal);
   if ((el = closestData(t, "tbedit"))) return editTimeBlock(el.dataset.tbedit, parseYmd(el.dataset.date));
   if ((el = closestData(t, "tbadd"))) return addTimeBlock(parseYmd(el.dataset.tbadd));
   if ((el = closestData(t, "act-global"))) return onGlobal(el.dataset.actGlobal);
@@ -3088,6 +3170,15 @@ async function onTemplate(kind) {
   return act(() => loadTemplate(tpl, ws, kind === "replace" ? "replace" : "merge"), "apply template");
 }
 
+async function editBlockGoal(name) {
+  const g = getBlockGoals()[colorKey(name)] || {};
+  const r = await pickGoal(`${name}: time each week`, { goal: g.goal, limit: g.limit }, true, `Counts every block called “${name}”.`);
+  if (!r) return;
+  return act(async () => {
+    await setBlockGoal(name, "goal", r.goal ? r.goal.mins : null);
+    await setBlockGoal(name, "limit", r.limit ? r.limit.mins : null);
+  }, "block goal");
+}
 async function addTimeBlock(date) {
   const r = await editBlockModal({ name: "", start: null, end: null, entries: [], isNew: true });
   if (!r || r === "delete") return;
@@ -3114,6 +3205,10 @@ async function onGlobal(a) {
   if (a === "close") return closePanel();
   if (a === "refresh") {
     invalidate();
+    return render();
+  }
+  if (a === "togglebudget") {
+    extAPI.settings.set("budgetHidden", !(setting("budgetHidden", false) === true));
     return render();
   }
   if (a === "toggledue") {
@@ -4555,6 +4650,27 @@ const CSS = `
 .rp-modal .rp-swatches .rp-swatch{border-radius:50%!important}
 .rp-goalrow .rp-select{border-radius:999px}
 .rp-modal > .rp-hint{display:block;margin:12px 0 0}
+
+/* v0.40: week budget on Schedule */
+.rp-budget{margin:0 0 10px;padding:10px 12px;border:1px solid var(--rule);border-radius:10px;background:var(--sheet)}
+.rp-budget.rp-bhidden{padding:6px 12px}
+.rp-budhead{display:flex;align-items:center;gap:10px}
+.rp-budhead .rp-hint{margin-left:0;flex:1}
+.rp-bchips{display:flex;flex-wrap:wrap;align-items:flex-start;gap:6px;margin-top:8px}
+.rp-bchip{display:inline-flex;flex-wrap:wrap;align-items:baseline;gap:3px 8px;max-width:240px;padding:4px 10px;border-radius:8px;border:1px solid var(--rule);border-left:3px solid var(--accent);background:var(--paper);cursor:pointer;text-align:left;font-size:12.5px;color:var(--ink)}
+.rp-bchip:hover{border-color:var(--ink-3)}
+.rp-bchip[class*="rp-c-"]{background:var(--tbg);border-color:transparent;border-left-color:var(--tbd);color:var(--tink)}
+.rp-bchip b{margin-left:auto;font-variant-numeric:tabular-nums}
+.rp-bhasgoal{min-width:180px;padding:6px 10px}
+.rp-bchip:not(.rp-bhasgoal) .rp-bplus{display:none}
+.rp-bchip:not(.rp-bhasgoal):hover .rp-bplus{display:inline}
+.rp-bbar{flex:1 1 100%;height:4px;border-radius:2px;background:rgba(28,34,48,.12);overflow:hidden}
+.rp-bbar i{display:block;height:100%;background:var(--tbd,var(--accent))}
+.rp-bstat{flex:1 1 100%;font-size:11px;font-weight:600}
+.rp-bwarn{color:var(--warn)}
+.rp-bplus{font-size:11px;color:var(--ink-3);opacity:0;transition:opacity .1s}
+.rp-bchip:hover .rp-bplus{opacity:1}
+@media (hover: none){ .rp-bplus{opacity:.7} }
 
 .rp-ts,.rp-mback,.rp-sdaypick{display:none}
 /* Touch screens: no hover tooltips. */

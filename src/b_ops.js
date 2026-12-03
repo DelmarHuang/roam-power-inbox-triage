@@ -583,6 +583,17 @@ async function updateTimeBlock(uid, fromDate, toDate, start, end, name) {
   await reorderSections(toDate);
 }
 
+/* Set or clear a block name's weekly goal (kind "goal") or limit ("limit"). */
+async function setBlockGoal(name, kind, mins) {
+  const cur = getBlockGoals()[colorKey(name)]?.[kind];
+  const line = mins ? `${name}: at ${kind === "goal" ? "least" : "most"} ${estText(mins)} a week` : null;
+  if (cur) return line ? updateBlock(cur.uid, line) : deleteBlock(cur.uid);
+  if (!line) return;
+  const pageUid = await ensureTemplatesPage();
+  let holder = childrenOf(pageUid).find((c) => c.string.trim() === BLOCK_GOALS_LABEL);
+  const hUid = holder ? holder.uid : await createBlock(pageUid, BLOCK_GOALS_LABEL);
+  await createBlock(hUid, line);
+}
 async function ensureTemplatesPage() {
   return ensurePage(templatesTitle());
 }
@@ -951,14 +962,15 @@ function nodeMenu(n) {
   );
 }
 /* At least / at most so much time per day, week or month. Resolves to {goal, limit} or undefined. */
-function pickGoal(title, cur) {
+function pickGoal(title, cur, weekOnly, note) {
+  const per = (k, g) =>
+    weekOnly ? `<span>a week</span><input type="hidden" data-p="${k}" value="week">` : `<span>per</span><select class="rp-select" data-p="${k}">${GOAL_PERS.map((p) => `<option ${(g ? g.per : "week") === p ? "selected" : ""}>${p}</option>`).join("")}</select>`;
   const row = (k, label, g) => `<div class="rp-row rp-goalrow"><span style="width:64px">${label}</span>
-      <input class="rp-date" data-f="${k}" value="${g ? estText(g.mins) : ""}" placeholder="e.g. 5h" style="width:90px">
-      <span>per</span><select class="rp-select" data-p="${k}">${GOAL_PERS.map((p) => `<option ${(g ? g.per : "week") === p ? "selected" : ""}>${p}</option>`).join("")}</select></div>`;
+      <input class="rp-date" data-f="${k}" value="${g ? estText(g.mins) : ""}" placeholder="e.g. 5h" style="width:90px">${per(k, g)}</div>`;
   return modal(
     `<div class="rp-modal-title">${esc(title)}</div>
      ${row("goal", "At least", cur.goal)}${row("limit", "At most", cur.limit)}
-     <div class="rp-hint" style="margin-top:8px">Leave one empty to have no goal or no limit. Stats shows your progress.</div>
+     <div class="rp-hint" style="margin-top:8px">${note ? `${esc(note)} ` : ""}Leave one empty to have no goal or no limit. Stats shows your progress.</div>
      <div class="rp-row"><span style="flex:1"></span><button data-v="cancel">Cancel</button><button class="rp-primary" data-v="save">Save</button></div>`,
     (bg, done) => {
       const read = (k) => {

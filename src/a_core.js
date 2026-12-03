@@ -1,5 +1,5 @@
 /*
- * Block & Conquer v0.39
+ * Block & Conquer v0.40
  * A Marvin-style planning layer for Roam Research.
  *
  *  Tasks        every open {{[[TODO]]}} in the graph, wherever it was written.
@@ -17,7 +17,7 @@
  *               ("9:00-11:00 Deep work"); grandchildren are ((task)) entries.
  *  Timers       child blocks of a day entry, Time Tracker format: `10:05` - `10:40` (**35'**)
  */
-const VERSION = "0.39"; // used in error messages; bump with the header line above
+const VERSION = "0.40"; // used in error messages; bump with the header line above
 
 
 const PANEL_ID = "rp-overlay";
@@ -534,7 +534,7 @@ function getTemplates() {
   const pageUid = pageUidByTitle(templatesTitle());
   if (!pageUid) return [];
   return childrenOf(pageUid)
-    .filter((t) => t.string.trim())
+    .filter((t) => t.string.trim() && t.string.trim() !== BLOCK_GOALS_LABEL)
     .map((t) => {
       const days = {};
       for (const d of childrenOf(t.uid)) {
@@ -543,6 +543,26 @@ function getTemplates() {
       }
       return { uid: t.uid, name: plain(t.string), days };
     });
+}
+/* Weekly goals for kinds of time blocks, by block name, on the templates page:
+ *   Goals for time blocks
+ *     Deep work: at least 15h a week
+ *     Admin: at most 4h a week */
+const BLOCK_GOALS_LABEL = "Goals for time blocks";
+const BLOCK_GOAL_RE = /^(.+?):\s*at (least|most)\s+(\S+)\s+(?:a|per|\/)\s*week\s*$/i;
+function getBlockGoals() {
+  const out = {};
+  const pageUid = pageUidByTitle(templatesTitle());
+  const holder = pageUid && childrenOf(pageUid).find((c) => c.string.trim() === BLOCK_GOALS_LABEL);
+  if (!holder) return out;
+  for (const c of childrenOf(holder.uid)) {
+    const m = c.string.trim().match(BLOCK_GOAL_RE);
+    const mins = m && parseEstimate(`~${m[3]}`);
+    if (!mins) continue;
+    const g = (out[colorKey(m[1])] = out[colorKey(m[1])] || { name: m[1].trim() });
+    g[m[2].toLowerCase() === "least" ? "goal" : "limit"] = { mins, per: "week", uid: c.uid };
+  }
+  return out;
 }
 const defaultTemplate = () => {
   const name = setting("defaultTemplate", "");

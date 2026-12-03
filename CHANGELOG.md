@@ -1,6 +1,17 @@
 # Changelog
 
-## v0.40 (Dec 3, 2026), current
+## v0.41 (Dec 3, 2026), current
+- **Stats**, a new button on the right of the toolbar: where your tracked time went, for a day, week, month, quarter or any custom range.
+  - Totals by category, stacked by project (click a category for its projects and milestones). Time rolls up, so every minute counts once; tasks without a project show as "No project".
+  - Compared with the same point in the previous period.
+  - A donut of the split, plus small donuts per day (or per week, or per month), with days still to come showing their planned time.
+  - Planned vs tracked: how much of each kind of time block you filled, plus time tracked outside any block, by category.
+  - Goals and limits, for projects and kinds of blocks, scaled to the period and marked on pace or behind.
+  - Tags, as a separate lens (they overlap, so they don't add to the total). Only a task's own tags by default; a checkbox includes the tags around it. Hide a tag that doesn't belong with its button; hidden tags can be brought back right there or edited in Settings.
+  - Estimates vs actual by tag: for finished tasks with an estimate, how much over or under you go on each kind of task.
+- The toolbar is in two groups: views and navigation on the left, Stats, Undo, Refresh and Close on the right.
+
+## v0.40 (Dec 3, 2026)
 - Schedule: a strip above the grid adds up the week's time in each kind of block (Deep work 15h, Admin 3h…), updating as you add, move and resize blocks. Click a total to give that kind of block a weekly goal (at least) or limit (at most); the strip then shows how far off you are ("5h short of 20h", "1h over the 2h limit"). Hide it with its Hide button.
 - Block goals are saved on the Schedule templates page, under "Goals for time blocks" (`Deep work: at least 15h a week`).
 

@@ -8,6 +8,7 @@ const ICON = {
   sweep: `<svg viewBox="0 0 24 24" class="rp-ico"><path d="M12 3v8m-6 3h12l1 7H5zM9 14l.5-3h5l.5 3"/></svg>`,
   chev: `<svg viewBox="0 0 24 24" class="rp-chev"><path d="M9 6l6 6-6 6"/></svg>`,
   milestone: `<svg viewBox="0 0 24 24" class="rp-ico"><path d="M12 3l7 9-7 9-7-9z"/></svg>`,
+  pie: `<svg viewBox="0 0 24 24" class="rp-ico"><path d="M12 3a9 9 0 1 0 9 9h-9zM15 3.5A9 9 0 0 1 20.5 9H15z"/></svg>`,
   note: `<svg viewBox="0 0 24 24" class="rp-noteico"><path d="M5 4h10l4 4v12H5z M8 11h8 M8 15h6"/></svg>`,
 };
 /* Icons a category, project or milestone can have (Icon:: on its block). Folder, flag and diamond are the defaults. */

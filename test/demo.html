@@ -48,23 +48,35 @@ const dueI=(m,d,y=2026)=>` due [[${D(m,d,y)}]]`;
 // meeting notes on daily pages (for Context)
 let p=page(D(11,30)); let m1=add(p,"Kickoff with [[Northwind]]");
 add(m1,"They want the site live before the spring campaign"); add(m1,"Dana owns the design review");
-t.wire=add(m1,TODO+"Finalize homepage wireframes #[[Website redesign]]"+dueI(12,4)); add(t.wire,"Use the new type scale from the brand guide"); add(t.wire,"Mobile first");
-t.mob=add(m1,TODO+"Review mobile layouts with Dana #[[Website redesign]]");
-t.about=T("Website redesign","Write copy for About page");
+t.wire=add(m1,TODO+"Finalize homepage wireframes ~3h #[[Website redesign]]"+dueI(12,4)); add(t.wire,"Use the new type scale from the brand guide"); add(t.wire,"Mobile first");
+t.mob=add(m1,TODO+"Review mobile layouts with Dana ~45m #[[Website redesign]]");
+t.about=T("Website redesign","Write copy for About page ~1h");
 t.beta=T("Website redesign","Set up staging site for beta testers");
-t.rev=T("Q4 report","Pull revenue numbers for Q4 report"+dueI(12,9));
-t.exec=T("Q4 report","Draft executive summary"); t.charts=T("Q4 report","Make charts for the board deck");
-t.wel=T("Client onboarding","Send welcome packet to Northwind");
-t.kick=T("Client onboarding","Schedule kickoff call with Northwind"+dueI(12,3));
-t.nl=T("Newsletter","Outline December newsletter"+dueI(12,10)); t.guest=T("Newsletter","Edit guest post from Sam");
-t.ch2=T("Book proposal","Finish chapter 2 outline #[[Chapter outline]]"); t.comp=T("Book proposal","Research comparable titles");
-t.quote=T("Kitchen renovation","Get second quote for countertops"+dueI(12,7)); t.hw=T("Kitchen renovation","Pick cabinet hardware");
+t.rev=T("Q4 report","Pull revenue numbers for Q4 report ~2h"+dueI(12,9));
+t.exec=T("Q4 report","Draft executive summary ~2h"); t.charts=T("Q4 report","Make charts for the board deck");
+t.wel=T("Client onboarding","Send welcome packet to Northwind ~30m");
+t.kick=T("Client onboarding","Schedule kickoff call with Northwind ~15m"+dueI(12,3));
+t.nl=T("Newsletter","Outline December newsletter ~1h30m"+dueI(12,10)); t.guest=T("Newsletter","Edit guest post from Sam ~45m");
+t.ch2=T("Book proposal","Finish chapter 2 outline #[[Chapter outline]]"); t.comp=T("Book proposal","Research comparable titles ~1h");
+t.quote=T("Kitchen renovation","Get second quote for countertops ~20m"+dueI(12,7)); t.hw=T("Kitchen renovation","Pick cabinet hardware");
 t.cards=T(page(D(11,28)),"Order holiday cards #[[Home]]"+dueI(12,12));
 t.run10=T("Half marathon training","Long run: 10 miles"); t.easy=T("Half marathon training","Easy run: 4 miles");
 t.physio=T(page(D(11,27)),"Book physio appointment #[[Health]]");
-t.bank=T(page(D(12,1)),"Call the bank about the new card");
+t.bank=T(page(D(12,1)),"Call the bank about the new card ~15m");
 t.pass=T(page(D(11,20)),"Renew passport"+dueI(1,15,2027));
 t.lib=T(page(D(11,25)),"Return library books");
+// finished tasks with estimates and tags (for Stats)
+t.d1=add(page(D(11,30)),DONE+"Sketch homepage hero options ~1h30m #design #[[Website redesign]]");
+t.d2=add(page(D(11,30)),DONE+"Call Northwind about the content plan ~30m #calls #[[Client onboarding]]");
+t.d3=add(page(D(11,30)),DONE+"Answer the client email backlog ~45m #email #[[Work]]");
+t.d4=add(page(D(12,1)),DONE+"Draft newsletter intro ~1h #writing #[[Newsletter]]");
+t.d5=add(page(D(12,1)),DONE+"Fix the staging deploy script ~1h #coding #[[Website redesign]]");
+t.d6=add(page(D(12,1)),DONE+"Call the contractor about cabinets ~15m #calls #[[Kitchen renovation]]");
+t.d7=add(page(D(11,30)),DONE+"Interval run: 6 × 400m #[[Half marathon training]]");
+t.d8=add(page(D(12,1)),DONE+"Send November invoices ~30m #admin #[[Work]]");
+t.d9=add(page(D(11,24)),DONE+"Write the brand guide summary ~2h #writing #[[Website redesign]]");
+t.d10=add(page(D(11,25)),DONE+"Call two countertop suppliers ~30m #calls #[[Kitchen renovation]]");
+t.d11=add(page(D(11,23)),DONE+"Draft newsletter for November ~1h30m #writing #[[Newsletter]]");
 // old, unfiled tasks for Triage
 {const old=Date.now()-86400000*200, older=Date.now()-86400000*320;
  const r=page("Reading notes: Atomic Habits"); add(r,"Habit stacking: attach the new habit to an existing one",{created:older});
@@ -76,15 +88,16 @@ t.lib=T(page(D(11,25)),"Return library books");
 // projects outline
 {const tt=page("roam/depot/time tracker"); add(tt,"**Categories** for Time tracker {{Time Tracker/Manage categories}}");}
 const pp=page(NS+"/Projects");
-const wk=add(pp,"[[Work]] 💼"); const wsite=add(wk,"[[Website redesign]]"); add(wsite,"[[Launch beta]] due [["+D(12,16)+"]]"); const q4=add(wk,"[[Q4 report]]"); add(q4,"[[Board deck]] due [["+D(12,4)+"]]"); add(wk,"[[Client onboarding]]");
-const wr=add(pp,"[[Writing]] ✍️"); add(wr,"[[Newsletter]]"); const bp=add(wr,"[[Book proposal]]"); add(bp,"[[Chapter outline]] due [["+D(12,18)+"]]");
-const hm_=add(pp,"[[Home]] 🏡"); add(hm_,"[[Kitchen renovation]]");
-const he=add(pp,"[[Health]] 🏃"); add(he,"[[Half marathon training]]");
+const wk=add(pp,"[[Work]] 💼"); add(wk,"Color:: blue"); add(wk,"Icon:: briefcase"); const wsite=add(wk,"[[Website redesign]]"); add(wsite,"[[Launch beta]] due [["+D(12,16)+"]]"); const q4=add(wk,"[[Q4 report]]"); add(q4,"[[Board deck]] due [["+D(12,4)+"]]"); add(wk,"[[Client onboarding]]");
+const wr=add(pp,"[[Writing]] ✍️"); add(wr,"Color:: violet"); add(wr,"Icon:: pen"); const nlp=add(wr,"[[Newsletter]]"); add(nlp,"Goal:: 3h / week"); const bp=add(wr,"[[Book proposal]]"); add(bp,"[[Chapter outline]] due [["+D(12,18)+"]]");
+const hm_=add(pp,"[[Home]] 🏡"); add(hm_,"Color:: amber"); add(hm_,"Icon:: home"); add(hm_,"[[Kitchen renovation]]");
+const he=add(pp,"[[Health]] 🏃"); add(he,"Color:: teal"); add(he,"Icon:: run"); const hmt=add(he,"[[Half marathon training]]"); add(hmt,"Goal:: 4h / week");
 // templates
 const tp=page(NS+"/Schedule templates");
 const dw=add(tp,"Default week");
 const wd=add(dw,"Weekdays"); ["8:00-9:00 Morning routine","9:00-12:00 Deep work","12:00-13:00 Lunch & email","13:00-15:00 Meetings","15:00-17:00 Admin"].forEach(s=>add(wd,s));
 add(add(dw,"Weekend"),"Family");
+const bg=add(tp,"Goals for time blocks"); add(bg,"Deep work: at least 15h a week"); add(bg,"Admin: at most 4h a week");
 // day plans
 const now=new Date(); const hm=m=>{const d=new Date(now-m*60000);return `${pad(d.getHours())}:${pad(d.getMinutes())}`};
 const today=new Date(); today.setHours(0,0,0,0); const dd=k=>{const x=new Date(today);x.setDate(x.getDate()+k);return x;};
@@ -93,12 +106,15 @@ function plan(date,secs){ const pg=page(dTitle(date)); const pb=add(pg,"Day plan
 const ws=new Date(today); ws.setDate(ws.getDate()-ws.getDay());
 const day=k=>{const x=new Date(ws);x.setDate(x.getDate()+k);return x;};
 plan(day(0),[["10:00-12:00 Family",[]],["16:00-17:00 Plan the week",[]]]);
-plan(day(1),[["8:00-9:00 Run",[]],["9:00-11:30 Deep work",[[t.wire,["`09:10` - `11:20` (**130'**)"]]]],["11:30-12:30 Meetings",[[t.kick]]],["12:30-13:30 Lunch & email",[]],["14:00-17:00 Client work",[[t.wel]]]]);
-plan(day(2),[["8:00-9:00 Morning routine",[]],["9:00-10:00 Meetings",[]],["10:00-13:00 Deep work",[[t.comp]]],["13:00-14:00 Lunch & email",[[t.bank]]],["14:00-15:30 Writing",[[t.guest]]],["16:00-17:30 Admin",[[t.physio]]]]);
+plan(day(1),[["8:00-9:00 Run",[[t.d7,["`08:00` - `08:55` (**55'**)"]]]],["9:00-11:30 Deep work",[[t.wire,["`09:10` - `11:20` (**130'**)"]]]],["11:30-12:30 Meetings",[[t.kick],[t.d2,["`11:35` - `12:10` (**35'**)"]]]],["12:30-13:30 Lunch & email",[[t.d3,["`12:30` - `13:20` (**50'**)"]]]],["14:00-17:00 Client work",[[t.wel,["`14:00` - `15:10` (**70'**)"]],[t.d1,["`15:15` - `16:55` (**100'**)"]]]],["Anytime",[[t.d6,["`19:30` - `19:55` (**25'**)"]]]]]);
+plan(day(2),[["8:00-9:00 Morning routine",[]],["9:00-10:00 Meetings",[]],["10:00-13:00 Deep work",[[t.comp,["`10:00` - `11:40` (**100'**)"]],[t.d5,["`11:45` - `12:55` (**70'**)"]]]],["13:00-14:00 Lunch & email",[[t.bank]]],["14:00-15:30 Writing",[[t.guest],[t.d4,["`14:05` - `15:20` (**75'**)"]]]],["16:00-17:30 Admin",[[t.physio],[t.d8,["`16:10` - `16:45` (**35'**)"]]]],["Anytime",[[t.run10,["`18:30` - `19:20` (**50'**)"]]]]]);
 plan(day(3),[["8:00-9:00 Morning routine",[[t.easy]]],["9:00-12:00 Deep work",[[t.wire,["`09:05` - `10:20` (**75'**)"]],[t.about,["`"+hm(25)+"`"]]]],["12:00-13:00 Lunch & email",[[t.wel]]],["13:00-14:30 Meetings",[[t.mob]]],["14:30-16:00 Writing",[[t.nl]]],["16:00-17:00 Admin",[[t.quote]]]]);
 plan(day(4),[["8:00-9:00 Run",[]],["9:00-10:30 Meetings",[]],["10:30-12:30 Deep work",[[t.rev]]],["12:30-13:30 Lunch & email",[]],["13:30-16:30 Client work",[]],["19:00-20:00 Writing",[[t.ch2]]]]);
 plan(day(5),[["8:00-9:00 Morning routine",[]],["9:00-12:00 Deep work",[[t.exec]]],["12:00-13:30 Weekly review",[]],["14:00-15:00 Admin",[[t.hw]]]]);
 plan(day(6),[["8:00-10:00 Run",[[t.run10]]],["11:00-14:00 Family",[]]]);
+plan(day(-6),[["9:00-12:00 Deep work",[[t.d9,["`09:00` - `11:30` (**150'**)"]]]],["12:00-13:00 Lunch & email",[[t.rev,["`12:00` - `12:40` (**40'**)"]]]],["13:00-15:00 Meetings",[[t.kick,["`13:00` - `13:40` (**40'**)"]]]],["15:00-17:00 Admin",[[t.hw,["`15:00` - `15:45` (**45'**)"]]]]]);
+plan(day(-5),[["9:00-12:00 Deep work",[[t.beta,["`09:00` - `10:15` (**75'**)"]],[t.comp,["`10:20` - `11:30` (**70'**)"]]]],["14:00-15:30 Writing",[[t.d11,["`14:00` - `15:50` (**110'**)"]]]],["Anytime",[[t.d10,["`18:00` - `18:40` (**40'**)"]]]]]);
+plan(day(-4),[["9:00-12:00 Deep work",[[t.charts,["`09:15` - `11:00` (**105'**)"]]]],["15:00-17:00 Admin",[[t.quote,["`15:00` - `15:30` (**30'**)"]]]]]);
 const MON3=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 const addD=(d,n)=>{const x=new Date(d);x.setDate(x.getDate()+n);x.setHours(0,0,0,0);return x;};
 const wsOf=d=>addD(d,-d.getDay());
@@ -142,7 +158,9 @@ function q(query,arg){
   console.warn("unhandled",f); return [];
 }
 function del(uid){const b=blocks[uid]; if(!b) return; b.children.slice().forEach(c=>del(c.uid)); const p=b.parent; p.children=p.children.filter(c=>c!==b); renum(p); delete blocks[uid]; delete byUid[uid];}
-window.roamAlphaAPI={data:{q,pull:(sel,[k,uid])=>blocks[uid]?{":block/string":blocks[uid].string}:null,
+window.roamAlphaAPI={data:{q,pull:(sel,[k,uid])=>{const b=blocks[uid]; if(!b) return null; if(!sel.includes(":block/parents")) return {":block/string":b.string};
+    const T=x=>refsOf(x).map(t=>({":node/title":t})); const par=[]; let p=b.parent; while(p){ if(p.title!==undefined){par.push({":node/title":p.title}); break;} par.push({":block/string":p.string,":block/refs":T(p.string)}); p=p.parent; }
+    return {":block/string":b.string,":block/page":{":node/title":b.page.title},":block/refs":T(b.string),":block/parents":par,":block/children":b.children.map(c=>({":block/string":c.string}))};},
   page:{create:async({page:{title,uid}})=>{page(title,uid)},
     update:async({page:{uid,title}})=>{const pg=byUid[uid]; delete pages[pg.title]; pg.title=title; pages[title]=pg;},
     delete:async({page:{uid}})=>{const pg=byUid[uid]; pg.children.slice().forEach(c=>del(c.uid)); delete pages[pg.title]; delete byUid[uid];}},

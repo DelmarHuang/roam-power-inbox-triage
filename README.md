@@ -19,6 +19,11 @@ Today shows just the day's blocks and tasks. One click starts a timer. Anything 
 
 ![Today: the day's time blocks, with a timer running](https://raw.githubusercontent.com/ymshulman/roam-block-and-conquer/main/docs/screenshots/today.png)
 
+## See where your time went
+Stats adds up your timers by category, project and milestone, and compares this week with the same point last week. See how much of your planned time blocks you actually used, track goals and limits for projects and kinds of blocks, and see by how much each kind of task tends to beat or blow its estimate.
+
+![Stats: tracked time by category and project, planned vs tracked time blocks](https://raw.githubusercontent.com/ymshulman/roam-block-and-conquer/main/docs/screenshots/stats.png)
+
 ## Never lose the why
 The power of keeping tasks in Roam is that each one remembers where it came from: the meeting, the notes around it, the thinking behind it. Block & Conquer keeps that within reach. Click a task's note badge to see it in context, right from your plan.
 

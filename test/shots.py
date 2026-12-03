@@ -13,6 +13,8 @@ with sync_playwright() as p:
     bb=panel().bounding_box(); pg.screenshot(path="docs/screenshots/context-raw.png", clip=bb)
     pg.locator(".rp-modal button", has_text="Close").first.click(); pg.wait_for_timeout(200)
     pg.click("[data-view=schedule]"); pg.wait_for_timeout(500); panel().screenshot(path="docs/screenshots/schedule-raw.png")
+    pg.click("[data-view=stats]"); pg.wait_for_timeout(500); pg.locator(".rp-strow").first.click(); pg.wait_for_timeout(300); panel().screenshot(path="docs/screenshots/stats-raw.png")
+    pg.locator(".rp-stats .rp-scroll").evaluate("e=>e.scrollTop=e.scrollHeight"); pg.wait_for_timeout(200); panel().screenshot(path="docs/screenshots/stats-more-raw.png")
     pg.click("[data-view=days]"); pg.wait_for_timeout(500); panel().screenshot(path="docs/screenshots/days-raw.png")
     pg.click("[data-view=weeks]"); pg.wait_for_timeout(500); panel().screenshot(path="docs/screenshots/weeks-raw.png")
     pg.set_viewport_size({"width":1800,"height":950}); pg.click("[data-view=master]"); pg.wait_for_timeout(300)

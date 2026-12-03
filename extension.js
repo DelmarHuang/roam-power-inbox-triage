@@ -1,5 +1,5 @@
 /*
- * Block & Conquer v0.40
+ * Block & Conquer v0.41
  * A Marvin-style planning layer for Roam Research.
  *
  *  Tasks        every open {{[[TODO]]}} in the graph, wherever it was written.
@@ -17,7 +17,7 @@
  *               ("9:00-11:00 Deep work"); grandchildren are ((task)) entries.
  *  Timers       child blocks of a day entry, Time Tracker format: `10:05` - `10:40` (**35'**)
  */
-const VERSION = "0.40"; // used in error messages; bump with the header line above
+const VERSION = "0.41"; // used in error messages; bump with the header line above
 
 
 const PANEL_ID = "rp-overlay";
@@ -785,16 +785,22 @@ function getTaskContexts() {
   return { direct, around };
 }
 
-function organize(snap) {
-  if (snap.org) return snap.org;
-  const tree = getTree();
-  const org = { tree, inbox: [], someday: [], triage: [], nodeOf: {} };
-  const ctx = tree ? getTaskContexts() : { direct: {}, around: {} };
+/* The node a block belongs to: the project it names in its project attribute, else the deepest node it mentions,
+ * else the deepest node mentioned around it (its parents and its page). Titles are lowercase. */
+function resolveNode(tree, project, direct, around) {
+  if (!tree) return null;
   const deepest = (titles) => {
     let best = null;
     for (const t of titles || []) for (const n of tree.byTitle[t] || []) if (!best || n.depth > best.depth) best = n;
     return best;
   };
+  return (project && deepest([project.toLowerCase()])) || deepest(direct) || deepest(around);
+}
+function organize(snap) {
+  if (snap.org) return snap.org;
+  const tree = getTree();
+  const org = { tree, inbox: [], someday: [], triage: [], nodeOf: {} };
+  const ctx = tree ? getTaskContexts() : { direct: {}, around: {} };
   const staleCut = Date.now() - staleDays() * DAY_MS;
   for (const task of snap.tasks) {
     task.text = plain(task.raw);
@@ -802,16 +808,9 @@ function organize(snap) {
       org.someday.push(task);
       continue;
     }
-    let node = null;
-    if (tree) {
-      if (task.project) node = deepest([task.project.toLowerCase()]);
-      if (!node) node = deepest(ctx.direct[task.uid]);
-      if (!node) {
-        const around = new Set(ctx.around[task.uid] || []);
-        around.add(task.page.toLowerCase());
-        node = deepest(around);
-      }
-    }
+    const around = new Set(ctx.around[task.uid] || []);
+    around.add(task.page.toLowerCase());
+    const node = resolveNode(tree, task.project, ctx.direct[task.uid], around);
     if (node) {
       node.tasks.push(task);
       org.nodeOf[task.uid] = node;
@@ -1671,6 +1670,209 @@ function pickNode(org) {
   );
 }
 
+
+/* ------------------------------------------------------------------- stats
+ * Time comes from the timers in day plans (Time Tracker's log format). Each logged entry belongs to its task's
+ * node on the Projects page; time rolls up to the node's parents, so a category's total includes its projects
+ * and milestones, and every minute counts once in the total. Tags are a second, separate lens: a task's own tags
+ * (#calls), optionally plus the tags around it; tags overlap, so they never add up to the total. */
+
+/* What we need from a task that may be done (and so isn't in the open-task list): its line, page, references,
+ * the references and lines around it, and its child lines (for a project attribute). Cached per snapshot. */
+function blockInfo(uid, snap) {
+  snap.binfo = snap.binfo || {};
+  if (uid in snap.binfo) return snap.binfo[uid];
+  let r = null;
+  try {
+    r = api().data.pull(
+      "[:block/string {:block/page [:node/title]} {:block/refs [:node/title]} {:block/parents [:block/string :node/title {:block/refs [:node/title]}]} {:block/children [:block/string]}]",
+      [":block/uid", uid]
+    );
+  } catch (e) {}
+  if (!r || r[":block/string"] == null) return (snap.binfo[uid] = null);
+  const titles = (xs) => (xs || []).map((x) => x[":node/title"]).filter(Boolean);
+  const parents = r[":block/parents"] || [];
+  return (snap.binfo[uid] = {
+    raw: r[":block/string"],
+    page: (r[":block/page"] && r[":block/page"][":node/title"]) || "",
+    refs: titles(r[":block/refs"]),
+    around: parents.flatMap((p) => titles(p[":block/refs"])),
+    aroundLines: parents.map((p) => p[":block/string"] || "").filter(Boolean),
+    kids: (r[":block/children"] || []).map((c) => c[":block/string"] || ""),
+  });
+}
+/* #tags written on a line (not plain [[links]]), minus project names, type tags and #someday. */
+const TAG_RE = /#\[\[([^\]]+)\]\]|(?:^|[\s(])#([\w\-/]+)/g;
+const NOT_TAGS = new Set(["someday", "category", "project", "milestone", "todo", "done"]);
+function lineTags(s) {
+  const out = [];
+  // Project pages are matched exactly, as Roam does: #writing is a tag even with a [[Writing]] project.
+  const hier = new Set(hierTitles);
+  for (const m of String(s || "").matchAll(TAG_RE)) {
+    const t = (m[1] || m[2]).trim();
+    const k = t.toLowerCase();
+    if (!t || NOT_TAGS.has(k) || hier.has(t) || titleToDate(t)) continue;
+    out.push(t);
+  }
+  return out;
+}
+const hiddenTags = () =>
+  String(setting("hiddenTags", ""))
+    .split(",")
+    .map((x) => x.trim().replace(/^#/, "").toLowerCase())
+    .filter(Boolean);
+async function setHiddenTags(list) {
+  extAPI.settings.set("hiddenTags", [...new Set(list)].join(", "));
+}
+
+/* Who a tracked task belongs to, and its tags: {node, own:[tags], around:[tags], raw, done, estimate}. */
+function taskFacts(uid, snap, org) {
+  snap.tfacts = snap.tfacts || {};
+  if (snap.tfacts[uid]) return snap.tfacts[uid];
+  const open = snap.taskMap[uid];
+  const info = blockInfo(uid, snap);
+  const raw = open ? open.raw : info ? info.raw : "";
+  let node = open ? org.nodeOf[uid] || null : null;
+  if (!node && info && org.tree) {
+    const projLine = info.kids.find((k) => attrNamesFor("project").some((n) => k.startsWith(`${n}::`)));
+    const project = projLine ? linkOf(projLine.slice(projLine.indexOf("::") + 2)) : null;
+    const around = new Set(info.around.map((x) => x.toLowerCase()));
+    if (info.page) around.add(info.page.toLowerCase());
+    node = resolveNode(org.tree, project, info.refs.map((x) => x.toLowerCase()), around);
+  }
+  const aroundTags = [];
+  if (info) for (const l of info.aroundLines) aroundTags.push(...lineTags(l));
+  for (let n = node; n; n = n.parent) aroundTags.push(...lineTags(n.raw));
+  return (snap.tfacts[uid] = { node, raw, done: !open && DONE_RE.test(raw), own: lineTags(raw), around: aroundTags, estimate: parseEstimate(raw) });
+}
+
+/* Minutes logged in a day-plan entry, up to a time of day (for comparing "the same point" of an earlier period). */
+function entryMinutes(e, untilMin, isToday) {
+  if (untilMin == null) return e.minutes + (isToday && e.open ? openMinutes(e.open) : 0);
+  let n = minutesIn(e.raw);
+  for (const x of e.sessions) {
+    const m = x.raw.match(/^`(\d{1,2}):(\d{2})`/);
+    if (m && +m[1] * 60 + +m[2] <= untilMin) n += minutesIn(x.raw);
+  }
+  return n;
+}
+
+/* Everything Stats shows for one period. range: {from, to, cutoff?: {date, min}} (cutoff = "so far"). */
+function statsData(range, snap) {
+  const org = organize(snap);
+  const t0 = today();
+  const nowMin = new Date().getHours() * 60 + new Date().getMinutes();
+  const items = [];
+  for (const p of Object.values(snap.plans)) {
+    if (p.date < range.from || p.date > range.to) continue;
+    if (range.cutoff && p.date > range.cutoff.date) continue;
+    const until = range.cutoff && sameDay(p.date, range.cutoff.date) && !sameDay(p.date, t0) ? range.cutoff.min : null;
+    for (const s of p.sections)
+      for (const e of s.entries) {
+        const mins = entryMinutes(e, until, sameDay(p.date, t0));
+        if (mins > 0) items.push({ date: p.date, sec: s, e, mins });
+      }
+  }
+  const out = { total: 0, byNode: {}, none: 0, byDay: {}, blockTracked: {}, offplan: {}, items, tags: {}, tagsAround: {} };
+  const rootKey = (n) => {
+    while (n && n.parent) n = n.parent;
+    return n ? n.uid : "none";
+  };
+  for (const it of items) {
+    const f = it.e.taskUid ? taskFacts(it.e.taskUid, snap, org) : { node: null, own: [], around: [] };
+    it.facts = f;
+    out.total += it.mins;
+    if (f.node) out.byNode[f.node.uid] = (out.byNode[f.node.uid] || 0) + it.mins;
+    else out.none += it.mins;
+    const rk = rootKey(f.node);
+    const dk = ymd(it.date);
+    (out.byDay[dk] = out.byDay[dk] || {})[rk] = (out.byDay[dk][rk] || 0) + it.mins;
+    if (it.sec.start != null) {
+      const bk = colorKey(it.sec.name);
+      (out.blockTracked[bk] = out.blockTracked[bk] || { name: it.sec.name, mins: 0 }).mins += it.mins;
+    } else out.offplan[rk] = (out.offplan[rk] || 0) + it.mins;
+    for (const tg of new Set(f.own)) (out.tags[tg.toLowerCase()] = out.tags[tg.toLowerCase()] || { name: tg, mins: 0 }).mins += it.mins;
+    for (const tg of new Set([...f.own, ...f.around])) (out.tagsAround[tg.toLowerCase()] = out.tagsAround[tg.toLowerCase()] || { name: tg, mins: 0 }).mins += it.mins;
+  }
+  // Time planned in timed blocks, so far.
+  out.planned = {};
+  for (const p of Object.values(snap.plans)) {
+    if (p.date < range.from || p.date > range.to || p.date > t0) continue;
+    for (const s of p.sections) {
+      if (s.start == null) continue;
+      let len = s.end - s.start;
+      if (sameDay(p.date, t0) && range.cutoff) len = Math.max(0, Math.min(s.end, nowMin) - s.start);
+      if (len <= 0) continue;
+      const bk = colorKey(s.name);
+      (out.planned[bk] = out.planned[bk] || { name: s.name, mins: 0 }).mins += len;
+    }
+  }
+  // Finished tasks with an estimate, worked on in this period: estimate against all their tracked time.
+  out.estTasks = [];
+  const seen = new Set();
+  for (const it of items) {
+    const u = it.e.taskUid;
+    if (!u || seen.has(u)) continue;
+    seen.add(u);
+    const f = it.facts;
+    if (f.done && f.estimate && snap.minutes[u]) out.estTasks.push({ uid: u, est: f.estimate, actual: snap.minutes[u], tags: f.own });
+  }
+  return out;
+}
+/* Node totals with their children rolled in. */
+function rollup(n, byNode) {
+  return (byNode[n.uid] || 0) + n.children.reduce((k, c) => k + rollup(c, byNode), 0);
+}
+
+/* The period Stats shows: {kind, from, to, label, title, cutoff, prev}. */
+function statsRange() {
+  const st = (ui.stats = ui.stats || { kind: "week", anchor: today() });
+  const t = today();
+  const a = st.anchor;
+  let from;
+  let to;
+  if (st.kind === "day") from = to = a;
+  else if (st.kind === "week") {
+    from = weekStartOf(a);
+    to = addDays(from, 6);
+  } else if (st.kind === "month") {
+    from = new Date(a.getFullYear(), a.getMonth(), 1);
+    to = new Date(a.getFullYear(), a.getMonth() + 1, 0);
+  } else if (st.kind === "quarter") {
+    const q0 = Math.floor(a.getMonth() / 3) * 3;
+    from = new Date(a.getFullYear(), q0, 1);
+    to = new Date(a.getFullYear(), q0 + 3, 0);
+  } else {
+    from = st.from || addDays(t, -13);
+    to = st.to || t;
+    if (to < from) [from, to] = [to, from];
+  }
+  const days = Math.round((to - from) / DAY_MS) + 1;
+  const now = new Date();
+  const live = t >= from && t <= to;
+  const cutoff = live ? { date: t, min: now.getHours() * 60 + now.getMinutes() } : null;
+  // The period before, cut at the same point when this one is still running.
+  let pFrom;
+  let pTo;
+  if (st.kind === "month") {
+    pFrom = new Date(from.getFullYear(), from.getMonth() - 1, 1);
+    pTo = new Date(from.getFullYear(), from.getMonth(), 0);
+  } else if (st.kind === "quarter") {
+    pFrom = new Date(from.getFullYear(), from.getMonth() - 3, 1);
+    pTo = addDays(from, -1);
+  } else {
+    pFrom = addDays(from, -days);
+    pTo = addDays(from, -1);
+  }
+  let pCut = null;
+  if (cutoff) {
+    const off = Math.round((t - from) / DAY_MS);
+    const d = addDays(pFrom, off);
+    pCut = { date: d > pTo ? pTo : d, min: cutoff.min };
+  }
+  const prevName = { day: "yesterday", week: "last week", month: "last month", quarter: "last quarter", custom: "the period before" }[st.kind];
+  return { kind: st.kind, from, to, days, cutoff, live, prev: { from: pFrom, to: pTo, cutoff: pCut }, prevName };
+}
 /* -------------------------------------------------------------- rendering */
 
 const ICON = {
@@ -1681,6 +1883,7 @@ const ICON = {
   sweep: `<svg viewBox="0 0 24 24" class="rp-ico"><path d="M12 3v8m-6 3h12l1 7H5zM9 14l.5-3h5l.5 3"/></svg>`,
   chev: `<svg viewBox="0 0 24 24" class="rp-chev"><path d="M9 6l6 6-6 6"/></svg>`,
   milestone: `<svg viewBox="0 0 24 24" class="rp-ico"><path d="M12 3l7 9-7 9-7-9z"/></svg>`,
+  pie: `<svg viewBox="0 0 24 24" class="rp-ico"><path d="M12 3a9 9 0 1 0 9 9h-9zM15 3.5A9 9 0 0 1 20.5 9H15z"/></svg>`,
   note: `<svg viewBox="0 0 24 24" class="rp-noteico"><path d="M5 4h10l4 4v12H5z M8 11h8 M8 15h6"/></svg>`,
 };
 /* Icons a category, project or milestone can have (Icon:: on its block). Folder, flag and diamond are the defaults. */
@@ -2582,6 +2785,308 @@ function viewBoard(snap) {
   return `<div class="rp-single">${masterTools()}<div class="rp-board">${cols}</div></div>`;
 }
 
+/* ------------------------------------------------------------- stats view */
+
+/* Color values for charts (CSS classes can't color the slices of a conic gradient). [light, dark] */
+const HEX = {
+  blue: ["#2D4CC2", "#93A6FF"], teal: ["#1F8A73", "#5FD0B5"], green: ["#4E8A2B", "#9CCB6F"], amber: ["#B57610", "#EBB55A"],
+  coral: ["#C4532E", "#F08C74"], rose: ["#B6436E", "#EC8DB2"], violet: ["#6B57C9", "#A99BF2"], slate: ["#5F687A", "#A6AEBB"],
+};
+const isDark = () => !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+const hexOf = (c) => (HEX[c] || HEX.blue)[isDark() ? 1 : 0];
+function mixHex(a, b, t) {
+  const p = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const [x, y] = [p(a), p(b)];
+  return `#${x.map((v, i) => Math.round(v + (y[i] - v) * t).toString(16).padStart(2, "0")).join("")}`;
+}
+const NONE_HEX = () => (isDark() ? "#4A515E" : "#B7BEC9");
+/* Each category gets its own color (or the next one in the palette); its projects get their own or lighter shades. */
+function statsColors(tree) {
+  const map = { none: NONE_HEX() };
+  if (!tree) return map;
+  const bg = isDark() ? "#161A21" : "#FDFDFB";
+  tree.roots.forEach((r, i) => {
+    const base = hexOf(r.color || BLOCK_COLORS[i % BLOCK_COLORS.length]);
+    map[r.uid] = base;
+    const shade = (n, k) => {
+      n.children.forEach((c, j) => {
+        map[c.uid] = c.color ? hexOf(c.color) : mixHex(map[n.uid], bg, Math.min(0.7, 0.15 + (k ? 0.1 : 0) + j * 0.2));
+        shade(c, k + 1);
+      });
+    };
+    shade(r, 0);
+  });
+  return map;
+}
+function donutCss(parts) {
+  const total = parts.reduce((n, p) => n + p.mins, 0);
+  if (!total) return "var(--rule)";
+  let acc = 0;
+  return `conic-gradient(${parts.map((p) => `${p.color} ${(acc / total) * 100}% ${((acc += p.mins) / total) * 100}%`).join(", ")})`;
+}
+function statsTitle(r) {
+  if (r.kind === "day") return `${WEEKDAYS[r.from.getDay()]} <span>${MON3[r.from.getMonth()]} ${r.from.getDate()}</span>`;
+  if (r.kind === "week") return `Week ${weekNum(r.from)} <span>${weekRange(r.from)}</span>`;
+  if (r.kind === "month") return `${MONTHS[r.from.getMonth()]} <span>${r.from.getFullYear()}</span>`;
+  if (r.kind === "quarter") return `Q${Math.floor(r.from.getMonth() / 3) + 1} <span>${r.from.getFullYear()}</span>`;
+  return `Stats <span>${MON3[r.from.getMonth()]} ${r.from.getDate()} – ${MON3[r.to.getMonth()]} ${r.to.getDate()}</span>`;
+}
+const statCard = (title, sub, inner, cls = "") =>
+  `<section class="rp-stcard ${cls}"><div class="rp-sthead"><h2>${title}</h2>${sub ? `<span>${sub}</span>` : ""}</div>${inner}</section>`;
+const kpi = (label, big, small) => `<div class="rp-kpi"><div class="rp-kpil">${label}</div><div class="rp-kpib">${big}</div><div class="rp-kpisub">${small}</div></div>`;
+
+function goalsNote(goals) {
+  const bad = goals.filter((g) => !g.ok).map((g) => g.name);
+  if (!bad.length) return "All on pace";
+  return `${esc(bad.slice(0, 2).join(" and "))}${bad.length > 2 ? ` and ${bad.length - 2} more` : ""} ${bad.length === 1 ? "needs" : "need"} attention`;
+}
+function viewStats(snap) {
+  const r = statsRange();
+  const org = organize(snap);
+  const tree = org.tree;
+  const d = statsData(r, snap);
+  const prev = statsData(r.prev, snap);
+  const col = statsColors(tree);
+  const t = today();
+  const kinds = [["day", "Day"], ["week", "Week"], ["month", "Month"], ["quarter", "Quarter"], ["custom", "Custom"]];
+  const atNow = r.live && r.kind !== "custom";
+  const nowLabel = { day: "Today", week: "This week", month: "This month", quarter: "This quarter" }[r.kind];
+  const nav =
+    r.kind === "custom"
+      ? `<label class="rp-stdate">From <input type="date" data-stfrom value="${ymd(r.from)}"></label><label class="rp-stdate">to <input type="date" data-stto value="${ymd(r.to)}"></label>`
+      : `<button class="rp-pill rp-icon" data-stnav="-1" title="Back">‹</button><button class="rp-pill rp-icon" data-stnav="1" title="Forward">›</button><button class="rp-pill ${atNow ? "rp-primary" : ""}" data-stnav="0">${nowLabel}</button>`;
+  const soFar = r.live ? (r.kind === "day" ? `so far, until ${tm(r.cutoff.min)}` : `so far, through ${WEEKDAYS[t.getDay()]} ${tm(r.cutoff.min)}`) : `${r.days} day${r.days === 1 ? "" : "s"}`;
+  const bar = `<div class="rp-stbar"><div class="rp-seg rp-seg-sm">${kinds.map(([k, l]) => `<button class="rp-pill ${r.kind === k ? "rp-on" : ""}" data-stkind="${k}">${l}</button>`).join("")}</div>${nav}<span class="rp-hint">${soFar}</span></div>`;
+
+  if (!d.total)
+    return `<div class="rp-single rp-stats">${bar}<div class="rp-scroll" data-scroll="stats"><div class="rp-stempty">
+      <div class="rp-modal-title">No time tracked ${r.live ? "yet" : "in this period"}</div>
+      <p>Stats adds up the timers in your day plans. Press ▶ on a task in Today (or use the Time Tracker extension) and the time shows up here, by category, project, time block and tag.</p></div></div></div>`;
+
+  // KPIs
+  const delta = d.total - prev.total;
+  const deltaTxt = prev.total || d.total ? `<b>${delta >= 0 ? "▲" : "▼"} ${fmtDur(Math.abs(delta))}</b> vs ${r.live ? `the same point ${r.prevName}` : r.prevName}` : "";
+  const plannedAll = Object.values(d.planned).reduce((n, x) => n + x.mins, 0);
+  const inBlocks = Object.values(d.blockTracked).reduce((n, x) => n + x.mins, 0);
+  const offAll = Object.values(d.offplan).reduce((n, x) => n + x, 0);
+  const estSum = d.estTasks.reduce((n, x) => n + x.est, 0);
+  const actSum = d.estTasks.reduce((n, x) => n + x.actual, 0);
+  const estPct = estSum ? Math.round(((actSum - estSum) / estSum) * 100) : null;
+  const goals = statsGoals(r, d, tree);
+  const onPace = goals.filter((g) => g.ok).length;
+  const kpis = `<div class="rp-kpis">
+    ${kpi("Tracked", fmtDur(d.total), deltaTxt)}
+    ${kpi("Inside planned blocks", plannedAll ? `${Math.round((inBlocks / plannedAll) * 100)}%` : "—", plannedAll ? `${fmtDur(inBlocks)} of ${fmtDur(plannedAll)} blocked${r.live ? " so far" : ""}` : "No timed blocks in this period")}
+    ${kpi("Estimates", estPct == null ? "—" : `${estPct > 0 ? "+" : estPct < 0 ? "−" : ""}${Math.abs(estPct)}%`, estPct == null ? "No finished tasks with an estimate" : `finished tasks took ${estPct >= 0 ? "longer" : "less time"} than estimated`)}
+    ${kpi("Goals", goals.length ? `${onPace} <small>of ${goals.length} on pace</small>` : "—", goals.length ? goalsNote(goals) : "Set goals in the Master list ⋯ menu or on Schedule")}
+  </div>`;
+
+  // Where your time went: categories, stacked by project; click to open.
+  const roots = tree ? tree.roots.map((n) => ({ n, mins: rollup(n, d.byNode) })).filter((x) => x.mins > 0) : [];
+  roots.sort((a, b) => b.mins - a.mins);
+  if (d.none) roots.push({ n: null, mins: d.none });
+  const max = Math.max(...roots.map((x) => x.mins), 1);
+  const prevRoot = (n) => (n ? rollup(n, prev.byNode) : prev.none);
+  ui.statsOpen = ui.statsOpen || {};
+  const catRows = roots
+    .map(({ n, mins }) => {
+      const key = n ? n.uid : "none";
+      const open = !!ui.statsOpen[key];
+      const kids = n ? n.children.map((c) => ({ c, mins: rollup(c, d.byNode) })).filter((x) => x.mins > 0).sort((a, b) => b.mins - a.mins) : [];
+      const own = n ? d.byNode[n.uid] || 0 : mins;
+      const segs = [...kids.map(({ c, mins: m }) => ({ name: c.label, mins: m, color: col[c.uid] })), ...(own ? [{ name: n ? `${n.label} (no project)` : "No project", mins: own, color: col[key] }] : [])];
+      const dp = mins - prevRoot(n);
+      const icon = n ? nodeIco({ ...n, color: n.color || BLOCK_COLORS[tree.roots.indexOf(n) % BLOCK_COLORS.length] }) : ICON.inbox;
+      const sub = open
+        ? `<div class="rp-stsub">${kids
+            .map(({ c, mins: m }) => {
+              const ms = c.children.map((g) => ({ g, m: rollup(g, d.byNode) })).filter((x) => x.m > 0);
+              return `<div class="rp-stprow"><span class="rp-stpname"><i style="background:${col[c.uid]}"></i>${esc(c.label)}</span><span class="rp-sttrack"><i style="width:${(m / max) * 100}%;background:${col[c.uid]}"></i></span><b>${fmtDur(m)}</b>
+                ${ms.length ? `<span class="rp-stnote">incl. ${ms.map((x) => `${esc(x.g.label)} ${fmtDur(x.m)}`).join(", ")}</span>` : ""}</div>`;
+            })
+            .join("")}${own && n ? `<div class="rp-stprow"><span class="rp-stpname"><i style="background:${col[key]}"></i>Directly in ${esc(n.label)}</span><span class="rp-sttrack"><i style="width:${(own / max) * 100}%;background:${col[key]}"></i></span><b>${fmtDur(own)}</b></div>` : ""}
+            ${!n ? `<div class="rp-stnote">Tasks that aren't filed under a project. Still counted in the total.</div>` : ""}</div>`
+        : "";
+      return `<div class="rp-stcat"><button class="rp-strow" data-stopen="${esc(key)}" aria-expanded="${open}">
+          <span class="rp-stcname"><span class="rp-stcaret">${open ? "▾" : "▸"}</span>${icon}<span>${esc(n ? n.label : "No project")}</span></span>
+          <span class="rp-stbarw"><span class="rp-stbar2" style="width:${(mins / max) * 100}%">${segs.map((sg) => `<i title="${esc(`${sg.name}: ${fmtDur(sg.mins)}`)}" style="flex:${sg.mins};background:${sg.color}"></i>`).join("")}</span></span>
+          <span class="rp-stnum"><b>${fmtDur(mins)}</b> <small>${Math.round((mins / d.total) * 100)}%</small><br><small>${dp === 0 ? `same as ${r.prevName}` : `${dp > 0 ? "▲" : "▼"} ${fmtDur(Math.abs(dp))}`}</small></span></button>${sub}</div>`;
+    })
+    .join("");
+  const where = statCard("Where your time went", "Category › project › milestone · click a row to open it", `<div class="rp-stcats">${catRows}</div>`);
+
+  // The split: one donut for the period, small ones per day / week / month.
+  const parts = roots.map(({ n, mins }) => ({ key: n ? n.uid : "none", name: n ? n.label : "No project", mins, color: col[n ? n.uid : "none"] }));
+  const legend = parts.map((p) => `<span class="rp-stleg"><i style="background:${p.color}"></i>${esc(p.name)} <b>${Math.round((p.mins / d.total) * 100)}%</b></span>`).join("");
+  const small = statsSmall(r, d, snap, col, parts);
+  const split = statCard(
+    "The split",
+    "",
+    `<div class="rp-stsplit"><div class="rp-donut rp-donutbig" style="background:${donutCss(parts)}" role="img" aria-label="Share of tracked time by category"><div><b>${fmtDur(d.total)}</b><small>${r.live ? "so far" : "tracked"}</small></div></div>
+     <div class="rp-stlegend">${legend}</div></div>${small}`
+  );
+
+  // Estimates vs actual by kind of task (own tags of finished tasks).
+  const hid = new Set(hiddenTags());
+  const byTag = {};
+  for (const x of d.estTasks)
+    for (const tg of new Set(x.tags.map((y) => y.toLowerCase())))
+      if (!hid.has(tg)) {
+        const b = (byTag[tg] = byTag[tg] || { name: x.tags.find((y) => y.toLowerCase() === tg), n: 0, est: 0, act: 0 });
+        b.n++;
+        b.est += x.est;
+        b.act += x.actual;
+      }
+  const tagRows = Object.values(byTag)
+    .sort((a, b) => b.n - a.n)
+    .map((b) => {
+      const pc = Math.round(((b.act - b.est) / b.est) * 100);
+      const w = (Math.min(Math.abs(pc), 50) / 50) * 50;
+      return `<div class="rp-estrow"><span class="rp-sttag">#${esc(b.name)}</span><span class="rp-stn">${b.n}</span>
+        <span class="rp-div"><i class="rp-div0"></i><i class="${pc >= 0 ? "rp-divover" : "rp-divunder"}" style="left:${pc >= 0 ? 50 : 50 - w}%;width:${w}%"></i></span>
+        <b class="${pc > 25 ? "rp-warntxt" : ""}">${pc > 0 ? "+" : pc < 0 ? "−" : ""}${Math.abs(pc)}%</b><span class="rp-stnote">${fmtDur(b.est)} estimated → ${fmtDur(b.act)} tracked</span></div>`;
+    })
+    .join("");
+  const est = statCard(
+    "Estimates vs actual, by kind of task",
+    "Finished tasks with a ~estimate, by their own tags",
+    d.estTasks.length
+      ? `${tagRows ? `<div class="rp-estrow rp-esthead"><span>Tag</span><span class="rp-stn">Tasks</span><span class="rp-divlab"><span>under</span><span>on target</span><span>over</span></span><span>Average</span></div>${tagRows}` : `<div class="rp-empty">None of them have tags yet. Tag tasks by kind (#writing, #calls) to compare.</div>`}
+        <div class="rp-stfoot">All ${d.estTasks.length} finished task${d.estTasks.length === 1 ? "" : "s"} with an estimate: ${fmtDur(estSum)} estimated → <b>${fmtDur(actSum)}</b> tracked (${estPct > 0 ? "+" : estPct < 0 ? "−" : ""}${Math.abs(estPct)}%).</div>`
+      : `<div class="rp-empty">No finished tasks with an estimate in this period. Add one like ~45m to a task line.</div>`
+  );
+
+  // Planned vs tracked, by kind of block.
+  const bkeys = [...new Set([...Object.keys(d.planned), ...Object.keys(d.blockTracked)])].sort((a, b) => (d.planned[b]?.mins || 0) - (d.planned[a]?.mins || 0));
+  const brow = bkeys
+    .map((k) => {
+      const name = (d.planned[k] || d.blockTracked[k]).name;
+      const pl = d.planned[k]?.mins || 0;
+      const tr = d.blockTracked[k]?.mins || 0;
+      return `<div class="rp-stblock ${colorCls(name)}"><div><span>${esc(name)}</span><span><b>${fmtDur(tr)}</b>${pl ? ` of ${fmtDur(pl)}` : " (no block planned)"}</span></div>
+        <span class="rp-sttrack rp-stbig"><i style="width:${pl ? Math.min(100, (tr / pl) * 100) : 100}%"></i></span></div>`;
+    })
+    .join("");
+  const offParts = Object.entries(d.offplan).map(([k, m]) => ({ name: k === "none" ? "No project" : tree?.nodes[k]?.label || "?", mins: m, color: col[k] })).sort((a, b) => b.mins - a.mins);
+  const off = offAll
+    ? `<div class="rp-stoff"><div><span>Off-plan</span><b>${fmtDur(offAll)}</b></div><span class="rp-stbar2 rp-stoffbar">${offParts.map((p) => `<i style="flex:${p.mins};background:${p.color}"></i>`).join("")}</span>
+       <div class="rp-stnote">${offParts.map((p) => `${esc(p.name)} ${fmtDur(p.mins)}`).join(" · ")}</div></div>`
+    : "";
+  const pvt = statCard("Planned vs tracked", "Time tracked inside each kind of time block", `<div class="rp-stblocks">${brow || `<div class="rp-empty">No time blocks in this period.</div>`}</div>${off}`);
+
+  // Goals and limits.
+  const goalHtml = goals.length
+    ? goals
+        .map((g) => {
+          const pc = Math.round((g.mins / Math.max(1, g.target)) * 100);
+          return `<div class="rp-stgoal"><span class="rp-ring" style="background:conic-gradient(${g.color} 0 ${Math.min(100, pc)}%, var(--rule) 0)"><b>${pc}%</b></span>
+            <div><div class="rp-stgname">${esc(g.name)}</div><div class="rp-stnote">${esc(g.rule)} · <span class="${g.ok ? "rp-oktxt" : "rp-warntxt"}">${esc(g.status)}</span></div></div></div>`;
+        })
+        .join("")
+    : `<div class="rp-empty">No goals yet. Give a project a time goal from its ⋯ menu in the Master list, or a kind of time block from its total on Schedule.</div>`;
+  const goalsCard = statCard("Goals &amp; limits", "Projects: ⋯ in the Master list · Time blocks: on Schedule", `<div class="rp-stgoals">${goalHtml}</div>`);
+
+  // Tags, with hide buttons.
+  const inherit = setting("tagsInherited", false) === true;
+  const tagMap = inherit ? d.tagsAround : d.tags;
+  const tlist = Object.entries(tagMap).filter(([k]) => !hid.has(k)).sort((a, b) => b[1].mins - a[1].mins);
+  const tmax = Math.max(...tlist.map(([, x]) => x.mins), 1);
+  const tagHtml = tlist.length
+    ? tlist
+        .map(([k, x]) => `<div class="rp-sttagrow"><span class="rp-sttag">#${esc(x.name)}</span><span class="rp-sttrack"><i style="width:${(x.mins / tmax) * 100}%"></i></span><b>${fmtDur(x.mins)}</b>
+          <button class="rp-sthide" data-sthide="${esc(k)}" title="Hide #${esc(x.name)} from stats" aria-label="Hide #${esc(x.name)} from stats"><svg viewBox="0 0 24 24" class="rp-ico"><path d="M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c6 0 9.5 7 9.5 7a17 17 0 0 1-2.6 3.4M6.2 6.3C3.8 8 2.5 12 2.5 12S6 19 12 19a9.6 9.6 0 0 0 4.4-1"/></svg></button></div>`)
+        .join("")
+    : `<div class="rp-empty">No tags on the tasks you tracked${hid.size ? " (other than hidden ones)" : ""}.</div>`;
+  const hidHtml = hid.size
+    ? `<div class="rp-sthidden"><span>Hidden:</span>${[...hid].map((k) => `<button data-stshow="${esc(k)}" title="Show #${esc(k)} again">#${esc(k)} ↺</button>`).join("")}</div>`
+    : "";
+  const tags = statCard(
+    "Tags",
+    "Tags overlap, so they never add up to the total",
+    `<div class="rp-sttags">${tagHtml}</div><label class="rp-toggle rp-stinherit"><input type="checkbox" data-stinherit ${inherit ? "checked" : ""}> Include tags from the blocks and projects around each task</label>${hidHtml}`
+  );
+
+  return `<div class="rp-single rp-stats">${bar}<div class="rp-scroll" data-scroll="stats">${kpis}
+    <div class="rp-stgrid"><div class="rp-stmain">${where}${split}${est}</div><div class="rp-stside">${pvt}${goalsCard}${tags}</div></div></div></div>`;
+}
+
+/* Small donuts: per day for a week (or a short custom range), per week for a month, per month for a quarter. */
+function statsSmall(r, d, snap, col, parts) {
+  if (r.kind === "day") return "";
+  const t = today();
+  const buckets = [];
+  const span = r.days;
+  if (r.kind === "week" || (r.kind === "custom" && span <= 14)) {
+    for (let i = 0; i < span; i++) {
+      const day = addDays(r.from, i);
+      buckets.push({ label: r.kind === "week" ? WEEKDAYS[day.getDay()].slice(0, 3) : `${MON3[day.getMonth()]} ${day.getDate()}`, days: [day], now: sameDay(day, t) });
+    }
+  } else if (r.kind === "quarter") {
+    for (let m = 0; m < 3; m++) {
+      const f = new Date(r.from.getFullYear(), r.from.getMonth() + m, 1);
+      const days = [];
+      for (let x = f; x.getMonth() === f.getMonth(); x = addDays(x, 1)) days.push(x);
+      buckets.push({ label: MON3[f.getMonth()], days, now: monthKey(f) === monthKey(t) });
+    }
+  } else {
+    for (let ws = weekStartOf(r.from); ws <= r.to; ws = addDays(ws, 7)) {
+      const days = [...Array(7)].map((_, i) => addDays(ws, i)).filter((x) => x >= r.from && x <= r.to);
+      buckets.push({ label: `Wk ${weekNum(ws)}`, days, now: sameDay(weekStartOf(t), ws) });
+    }
+  }
+  const order = parts.map((p) => p.key);
+  const cells = buckets
+    .map((b) => {
+      const sum = {};
+      for (const day of b.days) for (const [k, m] of Object.entries(d.byDay[ymd(day)] || {})) sum[k] = (sum[k] || 0) + m;
+      const tot = Object.values(sum).reduce((n, x) => n + x, 0);
+      const future = b.days[0] > t;
+      let planned = 0;
+      if (future) for (const day of b.days) planned += dayLoad(day, snap).blocks;
+      const ps = order.filter((k) => sum[k]).map((k) => ({ mins: sum[k], color: col[k] }));
+      return `<div class="rp-stday ${b.now ? "rp-now" : ""}"><span class="rp-donut ${tot ? "" : "rp-donutempty"}" style="${tot ? `background:${donutCss(ps)}` : ""}"><b>${tot ? fmtMin(tot) : future && planned ? fmtMin(planned) : "–"}</b></span><span>${esc(b.label)}</span></div>`;
+    })
+    .join("");
+  return `<div class="rp-stsmall"><div class="rp-stnote">${r.kind === "quarter" ? "Month by month" : buckets.length && buckets[0].days.length > 1 ? "Week by week" : "Day by day"}${buckets.some((b) => b.days[0] > t) ? " · dashed: still to come (planned time in blocks)" : ""}</div><div class="rp-stdays" style="grid-template-columns:repeat(${Math.min(buckets.length, 7)},minmax(0,1fr))">${cells}</div></div>`;
+}
+
+/* Goals for the period: project goals (scaled to the period's length) and weekly goals for kinds of time blocks. */
+function statsGoals(r, d, tree) {
+  const out = [];
+  const elapsed = r.live ? (Math.round((today() - r.from) / DAY_MS) + r.cutoff.min / 1440) / r.days : 1;
+  const scale = (g) => {
+    if (g.per === "day") return g.mins * r.days;
+    if (g.per === "week") return (g.mins * r.days) / 7;
+    const dim = new Date(r.from.getFullYear(), r.from.getMonth() + 1, 0).getDate();
+    return (g.mins * r.days) / dim;
+  };
+  const push = (name, mins, g, kind, color) => {
+    const target = Math.round(scale(g));
+    const rule = `${kind === "goal" ? "goal" : "limit"} ${estText(g.mins)} a ${g.per}`;
+    let status;
+    let ok;
+    if (kind === "goal") {
+      if (mins >= target) [status, ok] = ["met ✓", true];
+      else {
+        ok = mins >= target * elapsed;
+        status = `${ok ? "on pace" : "behind"} · ${fmtDur(target - mins)} to go`;
+      }
+    } else {
+      ok = mins <= target;
+      status = ok ? (mins > target * 0.8 ? `${fmtDur(target - mins)} before the limit` : `under the limit · ${fmtDur(target - mins)} left`) : `${fmtDur(mins - target)} over the limit`;
+      if (ok && mins > target * Math.max(elapsed, 0.8)) ok = false;
+    }
+    out.push({ name, mins, target, rule, status, ok, color: kind === "limit" && !ok ? "var(--warn)" : color });
+  };
+  if (tree) {
+    const col = statsColors(tree);
+    for (const n of Object.values(tree.nodes)) for (const kind of ["goal", "limit"]) if (n[kind]) push(n.label, rollup(n, d.byNode), n[kind], kind, col[n.uid]);
+  }
+  for (const [k, g] of Object.entries(getBlockGoals()))
+    for (const kind of ["goal", "limit"]) if (g[kind]) push(`${g.name} blocks`, d.blockTracked[k]?.mins || 0, g[kind], kind, colorFor(g.name) ? hexOf(colorFor(g.name)) : "var(--accent)");
+  return out;
+}
+
 /* ------------------------------------------------------------------ header */
 
 function headerTitle() {
@@ -2601,6 +3106,8 @@ function headerTitle() {
       const b = new Date(d.getFullYear(), d.getMonth() + 10, 1);
       return `Months <span>${MON3[a.getMonth()]} ${a.getFullYear()} – ${MON3[b.getMonth()]} ${b.getFullYear()}</span>`;
     }
+    case "stats":
+      return statsTitle(statsRange());
     case "process":
       return `Process <span>${ui.proc?.source === "inbox" ? "Inbox" : "Triage"}</span>`;
     default:
@@ -2639,8 +3146,10 @@ function headerHtml(snap) {
     </div>
     <div class="rp-controls">
       <div class="rp-seg rp-viewtabs">${tab("master", "Master list")}${tab("months", "Months")}${tab("weeks", "Weeks")}${tab("schedule", "Schedule")}${tab("days", "Days")}${tab("day", "Today")}</div>
-      ${v !== "master" && v !== "process" ? `<button class="rp-pill rp-icon" data-nav="-1" title="Back">‹</button><button class="rp-pill rp-icon" data-nav="1" title="Forward">›</button><button class="rp-pill ${atNow ? "rp-primary" : ""}" data-nav="0" title="${atNow ? "You're on the current period" : `Go to ${nowLabel.toLowerCase()}`}">${nowLabel}</button>` : ""}
+      ${v !== "master" && v !== "process" && v !== "stats" ? `<button class="rp-pill rp-icon" data-nav="-1" title="Back">‹</button><button class="rp-pill rp-icon" data-nav="1" title="Forward">›</button><button class="rp-pill ${atNow ? "rp-primary" : ""}" data-nav="0" title="${atNow ? "You're on the current period" : `Go to ${nowLabel.toLowerCase()}`}">${nowLabel}</button>` : ""}
       ${["weeks", "months", "schedule", "days"].includes(v) ? `<button class="rp-pill ${showDue() ? "rp-dueon" : ""}" data-act-global="toggledue" title="Show due dates of tasks, projects and milestones on the calendar">◆<span class="rp-tl"> Due dates</span></button>` : ""}
+      <span class="rp-cspace"></span>
+      <button class="rp-pill rp-statsbtn ${v === "stats" ? "rp-primary" : ""}" data-view="stats" title="Stats: where your time went">${ICON.pie}<span class="rp-tl"> Stats</span></button>
       <button class="rp-pill rp-undo" data-act-global="undo" ${undoStack.length ? "" : "disabled"} title="${undoStack.length ? `Undo ${esc(undoStack[undoStack.length - 1].label)} (⌘Z)` : "Nothing to undo"}">↶<span class="rp-tl"> Undo</span></button>
       <button class="rp-pill rp-icon rp-refresh" data-act-global="refresh" title="Refresh">⟳</button>
       <button class="rp-pill rp-icon" data-act-global="close" title="Close (Esc)">✕</button>
@@ -2685,7 +3194,7 @@ function render() {
     snap = snapshot();
     ui.lastCount = snap.tasks.filter((x) => !x.someday).length;
     organize(snap);
-    const views = { day: viewDay, days: viewDays, weeks: viewWeeks, months: viewMonths, schedule: viewSchedule, process: viewProcess };
+    const views = { day: viewDay, days: viewDays, weeks: viewWeeks, months: viewMonths, schedule: viewSchedule, process: viewProcess, stats: viewStats };
     const body = views[ui.view] ? views[ui.view](snap) : ui.masterMode === "due" ? viewBoard(snap) : viewMiller(snap);
     if (ui.pop && !snap.taskMap[ui.pop]) ui.pop = null; // done or deleted: close the popup
     const pop = ui.pop ? `<div class="rp-popbg"><div class="rp-pop">${taskDetail(ui.pop, snap, organize(snap))}</div></div>` : "";
@@ -2887,6 +3396,7 @@ async function onClick(e) {
     }
   }
   let el;
+  if (ui.view === "stats" && onStatsClick(t)) return;
   if ((el = closestData(t, "view"))) {
     if (el.dataset.view === "weeks" && ui.view !== "weeks") ui.scrollToWeek = ymd(weekStartOf(ui.date));
     ui.view = el.dataset.view;
@@ -3089,6 +3599,57 @@ async function onClick(e) {
         for (const p of Object.values(getDayPlans())) for (const s of p.sections) for (const en of s.entries) if (en.uid === info.entryUid && en.open) await stopSession(en.open);
       });
   }
+}
+
+/* Stats: period, navigation, opening a category, hiding and showing tags. Returns true when handled. */
+function onStatsClick(t) {
+  const st = (ui.stats = ui.stats || { kind: "week", anchor: today() });
+  let el;
+  if ((el = closestData(t, "stkind"))) {
+    const k = el.dataset.stkind;
+    if (k === "custom" && st.kind !== "custom") {
+      const r = statsRange();
+      st.from = r.from;
+      st.to = r.to < today() ? r.to : today();
+    }
+    st.kind = k;
+    render();
+    return true;
+  }
+  if ((el = closestData(t, "stnav"))) {
+    const n = Number(el.dataset.stnav);
+    const a = st.anchor;
+    if (n === 0) st.anchor = today();
+    else if (st.kind === "day") st.anchor = addDays(a, n);
+    else if (st.kind === "week") st.anchor = addDays(a, 7 * n);
+    else if (st.kind === "month") st.anchor = new Date(a.getFullYear(), a.getMonth() + n, 1);
+    else if (st.kind === "quarter") st.anchor = new Date(a.getFullYear(), a.getMonth() + 3 * n, 1);
+    render();
+    return true;
+  }
+  if ((el = closestData(t, "stopen"))) {
+    ui.statsOpen = ui.statsOpen || {};
+    ui.statsOpen[el.dataset.stopen] = !ui.statsOpen[el.dataset.stopen];
+    render();
+    return true;
+  }
+  if ((el = closestData(t, "sthide"))) {
+    setHiddenTags([...hiddenTags(), el.dataset.sthide]);
+    toast(`#${el.dataset.sthide} is hidden from Stats. Click it under Hidden to bring it back.`);
+    render();
+    return true;
+  }
+  if ((el = closestData(t, "stshow"))) {
+    setHiddenTags(hiddenTags().filter((x) => x !== el.dataset.stshow));
+    render();
+    return true;
+  }
+  if (t.matches && t.matches("input[data-stinherit]")) {
+    extAPI.settings.set("tagsInherited", t.checked);
+    render();
+    return true;
+  }
+  return false;
 }
 
 async function onProc(cmd) {
@@ -3665,6 +4226,11 @@ function onInput(e) {
   }
 }
 function onChange(e) {
+  if (e.target.matches("[data-stfrom], [data-stto]") && e.target.value) {
+    const st = (ui.stats = ui.stats || { kind: "custom", anchor: today() });
+    st[e.target.matches("[data-stfrom]") ? "from" : "to"] = parseYmd(e.target.value);
+    return render();
+  }
   if (e.target.matches("[data-tplselect]")) {
     ui.sched.tpl = e.target.value;
     render();
@@ -3969,6 +4535,7 @@ function onload({ extensionAPI }) {
       { id: "prefix", name: "Page namespace", description: "Pages are <namespace>/Projects, <namespace>/Schedule templates and <namespace>/2026 (one per year).", action: { type: "input", placeholder: "Block & Conquer" } },
       { id: "ttMirror", name: "Mirror projects to Time Tracker", description: "Keeps your categories, projects and milestones as plain-text Time Tracker categories on [[roam/depot/time tracker]], below your own. Requires the Time Tracker extension.", action: { type: "switch", onChange: () => setTimeout(syncTimeTracker, 0) } },
       { id: "staleDays", name: "Triage threshold (days)", action: { type: "input", placeholder: "90" } },
+      { id: "hiddenTags", name: "Tags hidden from Stats", description: "Comma-separated. Hide a tag from Stats with its button there; edit the list here.", action: { type: "input", placeholder: "e.g. later, ref" } },
     ],
   });
   addStyle();
@@ -3996,6 +4563,7 @@ function onload({ extensionAPI }) {
   cmd("Block & Conquer: Months", () => openPanel("months"));
   cmd("Block & Conquer: Schedule (time blocks)", () => openPanel("schedule"));
   cmd("Block & Conquer: Master list", () => openPanel("master"));
+  cmd("Block & Conquer: Stats", () => openPanel("stats"));
   for (const [label, fn] of blockCommands) {
     cmd(label, async () => {
       const f = api().ui.getFocusedBlock();
@@ -4671,6 +5239,133 @@ const CSS = `
 .rp-bplus{font-size:11px;color:var(--ink-3);opacity:0;transition:opacity .1s}
 .rp-bchip:hover .rp-bplus{opacity:1}
 @media (hover: none){ .rp-bplus{opacity:.7} }
+
+/* v0.41: toolbar groups, Stats */
+.rp-cspace{flex:1;min-width:4px}
+.rp-statsbtn{display:inline-flex;align-items:center;gap:5px}
+.rp-statsbtn .rp-ico{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}
+.rp-stats{background:var(--paper)}
+.rp-stbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.rp-stbar .rp-hint{margin-left:auto}
+.rp-stdate{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--ink-2)}
+.rp-stdate input{font:inherit;font-size:13px;color:var(--ink);background:var(--sheet);border:1px solid var(--rule);border-radius:999px;padding:4px 10px}
+.rp-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:1px;background:var(--rule);border:1px solid var(--rule);border-radius:10px;overflow:hidden;margin-bottom:16px}
+.rp-kpi{background:var(--sheet);padding:12px 16px}
+.rp-kpil{font-size:10.5px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-3)}
+.rp-kpib{font-family:var(--display);font-weight:800;font-size:40px;line-height:1;margin:2px 0;font-variant-numeric:tabular-nums}
+.rp-kpib small{font-size:22px;color:var(--ink-3);font-weight:600}
+.rp-kpisub{font-size:12.5px;color:var(--ink-2)}
+.rp-kpisub b{color:var(--ink)}
+.rp-stgrid{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start;padding-bottom:24px}
+.rp-stmain{flex:999 1 520px;min-width:0;display:flex;flex-direction:column;gap:16px}
+.rp-stside{flex:1 1 320px;min-width:0;display:flex;flex-direction:column;gap:16px}
+.rp-stcard{background:var(--sheet);border:1px solid var(--rule);border-radius:10px;padding:0 0 12px}
+.rp-sthead{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:12px 16px 8px;border-bottom:1px solid var(--rule);margin-bottom:8px}
+.rp-sthead h2{margin:0;font-family:var(--display);font-weight:700;font-size:22px;letter-spacing:.01em}
+.rp-sthead span{font-size:12px;color:var(--ink-3)}
+.rp-stnote{font-size:12px;color:var(--ink-3)}
+.rp-stcats{padding:0 6px}
+.rp-strow{width:100%;display:grid;grid-template-columns:minmax(120px,170px) minmax(0,1fr) 112px;align-items:center;gap:12px;padding:8px 10px;border:none;background:none;border-radius:8px;cursor:pointer;text-align:left;font:inherit;color:var(--ink)}
+.rp-strow:hover{background:var(--paper)}
+.rp-stcname{display:flex;align-items:center;gap:8px;font-weight:600;min-width:0}
+.rp-stcname span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rp-stcname .rp-ico{width:18px;height:18px;flex:none;fill:none;stroke:var(--ink-3);stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
+.rp-stcaret{width:10px;font-size:10px;color:var(--ink-3)}
+.rp-stbarw{display:block;height:20px;background:var(--sheet-alt);border-radius:5px;overflow:hidden}
+.rp-stbar2{display:flex;height:100%;gap:2px}
+.rp-stbar2 i{display:block;height:100%;min-width:2px}
+.rp-stnum{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;line-height:1.25}
+.rp-stnum small{font-size:11.5px;color:var(--ink-3)}
+.rp-stsub{margin:0 10px 8px 30px;padding:2px 0 2px 14px;border-left:2px solid var(--rule)}
+.rp-stprow{display:grid;grid-template-columns:minmax(110px,150px) minmax(0,1fr) 72px;gap:12px;align-items:center;padding:4px 0;font-size:13px}
+.rp-stprow b{text-align:right;font-variant-numeric:tabular-nums}
+.rp-stprow .rp-stnote{grid-column:1/-1;padding-left:16px;margin-top:-2px}
+.rp-stpname{display:flex;align-items:center;gap:8px;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.rp-stpname i{width:8px;height:8px;border-radius:50%;flex:none}
+.rp-sttrack{display:block;height:8px;border-radius:4px;background:var(--sheet-alt);overflow:hidden}
+.rp-sttrack i{display:block;height:100%;border-radius:4px;background:var(--mline)}
+.rp-stsplit{display:flex;flex-wrap:wrap;align-items:center;gap:24px;padding:8px 16px 4px}
+.rp-donut{position:relative;display:inline-flex;align-items:center;justify-content:center;width:64px;height:64px;border-radius:50%;flex:none}
+.rp-donut::before{content:"";position:absolute;inset:11px;border-radius:50%;background:var(--sheet)}
+.rp-donut>b,.rp-donut>div{position:relative;z-index:1;text-align:center}
+.rp-donut>b{font-size:11px;font-weight:700;font-variant-numeric:tabular-nums}
+.rp-donutbig{width:170px;height:170px}
+.rp-donutbig::before{inset:30px}
+.rp-donutbig b{display:block;font-family:var(--display);font-weight:800;font-size:28px;line-height:1}
+.rp-donutbig small{display:block;font-size:11.5px;color:var(--ink-3)}
+.rp-donutempty{background:transparent;border:2px dashed var(--rule)}
+.rp-donutempty::before{inset:9px}
+.rp-donutempty b{color:var(--ink-3)}
+.rp-stlegend{flex:1 1 220px;display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,200px));gap:8px 24px}
+.rp-stleg{display:flex;align-items:center;gap:8px;font-size:13px;min-width:0}
+.rp-stleg i{width:10px;height:10px;border-radius:3px;flex:none}
+.rp-stleg b{margin-left:auto}
+.rp-stsmall{border-top:1px solid var(--rule);margin-top:12px;padding:10px 16px 0}
+.rp-stdays{display:grid;gap:8px;margin-top:8px}
+.rp-stday{display:flex;flex-direction:column;align-items:center;gap:5px;font-size:12px;color:var(--ink-3)}
+.rp-stday.rp-now{color:var(--ink);font-weight:700}
+.rp-estrow{display:grid;grid-template-columns:minmax(70px,110px) 44px minmax(0,1fr) 56px;gap:10px;align-items:center;padding:7px 16px;border-bottom:1px solid var(--sheet-alt);font-size:13px}
+.rp-estrow>b{text-align:right}
+.rp-estrow .rp-stnote{grid-column:3/5}
+.rp-esthead{font-size:11.5px;color:var(--ink-3);border-bottom:1px solid var(--rule)}
+.rp-esthead span:last-child{text-align:right}
+.rp-stn{text-align:right;color:var(--ink-3)}
+.rp-sttag{font-weight:600;color:var(--accent);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rp-div{position:relative;display:block;height:12px;background:var(--sheet-alt);border-radius:3px}
+.rp-div i{position:absolute;top:0;bottom:0;border-radius:3px}
+.rp-div .rp-div0{left:50%;top:-3px;bottom:-3px;width:1.5px;background:var(--mline);border-radius:0}
+.rp-divover{background:var(--warn)}
+.rp-divunder{background:var(--accent)}
+.rp-divlab{display:flex;justify-content:space-between}
+.rp-warntxt{color:var(--warn)}
+.rp-oktxt{color:var(--ink);font-weight:600}
+.rp-stfoot{font-size:12.5px;color:var(--ink-2);padding:10px 16px 0}
+.rp-stblocks{display:flex;flex-direction:column;gap:12px;padding:4px 16px}
+.rp-stblock>div{display:flex;justify-content:space-between;gap:8px;font-size:13px;margin-bottom:4px}
+.rp-stblock>div span:first-child{font-weight:600}
+.rp-stblock>div span:last-child{color:var(--ink-3)}
+.rp-stblock b{color:var(--ink)}
+.rp-stbig{height:11px;border-radius:6px;background:var(--tbg,var(--accent-soft))}
+.rp-stbig i{background:var(--tbd,var(--accent));border-radius:6px}
+.rp-stoff{margin:12px 16px 0;padding-top:10px;border-top:1px solid var(--rule)}
+.rp-stoff>div:first-child{display:flex;justify-content:space-between;font-size:13px;font-weight:600;margin-bottom:6px}
+.rp-stoffbar{height:9px;border-radius:5px;overflow:hidden;margin-bottom:6px}
+.rp-stgoals{display:flex;flex-direction:column;gap:12px;padding:4px 16px}
+.rp-stgoal{display:grid;grid-template-columns:44px minmax(0,1fr);gap:12px;align-items:center}
+.rp-ring{position:relative;display:flex;align-items:center;justify-content:center;width:44px;height:44px;border-radius:50%}
+.rp-ring::before{content:"";position:absolute;inset:5px;border-radius:50%;background:var(--sheet)}
+.rp-ring b{position:relative;font-size:10.5px;font-variant-numeric:tabular-nums}
+.rp-stgname{font-weight:600;font-size:13.5px}
+.rp-sttags{display:flex;flex-direction:column;gap:2px;padding:0 16px}
+.rp-sttagrow{display:grid;grid-template-columns:minmax(70px,110px) minmax(0,1fr) 64px 30px;gap:8px;align-items:center;font-size:13px}
+.rp-sttagrow b{text-align:right;font-variant-numeric:tabular-nums}
+.rp-sthide{width:30px;height:30px;border:none;background:none;border-radius:6px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;opacity:.45}
+.rp-sthide:hover{opacity:1;background:var(--paper)}
+.rp-sthide .rp-ico{width:16px;height:16px;fill:none;stroke:var(--ink-2);stroke-width:1.8;stroke-linecap:round}
+.rp-stinherit{margin:10px 16px 0}
+.rp-sthidden{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:10px 16px 0;padding-top:10px;border-top:1px solid var(--rule);font-size:12px;color:var(--ink-3)}
+.rp-sthidden button{border:1px dashed var(--ink-3);background:none;border-radius:999px;padding:3px 10px;font:inherit;font-size:12px;color:var(--ink-2);cursor:pointer}
+.rp-sthidden button:hover{border-style:solid;color:var(--ink)}
+.rp-stempty{max-width:560px;margin:40px auto;background:var(--sheet);border:1px solid var(--rule);border-radius:12px;padding:22px 26px;line-height:1.55}
+@media (max-width: 760px){
+  #${PANEL_ID} .rp-stbar .rp-hint{display:none}
+  #${PANEL_ID} .rp-kpis{grid-template-columns:1fr 1fr}
+  #${PANEL_ID} .rp-kpib{font-size:30px}
+  #${PANEL_ID} .rp-strow{grid-template-columns:minmax(0,1fr) 92px;gap:6px 10px}
+  #${PANEL_ID} .rp-stbarw{grid-column:1/-1;grid-row:2;height:12px}
+  #${PANEL_ID} .rp-stprow{grid-template-columns:minmax(0,1fr) 64px}
+  #${PANEL_ID} .rp-stprow .rp-sttrack{display:none}
+  #${PANEL_ID} .rp-stsub{margin-left:14px}
+  #${PANEL_ID} .rp-donutbig{width:140px;height:140px}
+  #${PANEL_ID} .rp-donutbig::before{inset:24px}
+  #${PANEL_ID} .rp-stdays{gap:4px}
+  #${PANEL_ID} .rp-stday .rp-donut{width:42px;height:42px}
+  #${PANEL_ID} .rp-stday .rp-donut::before{inset:7px}
+  #${PANEL_ID} .rp-stday .rp-donut b{font-size:9px}
+  #${PANEL_ID} .rp-estrow{grid-template-columns:minmax(0,1fr) 30px 56px}
+  #${PANEL_ID} .rp-estrow .rp-div,#${PANEL_ID} .rp-esthead .rp-divlab{display:none}
+  #${PANEL_ID} .rp-estrow .rp-stnote{grid-column:1/-1}
+}
 
 .rp-ts,.rp-mback,.rp-sdaypick{display:none}
 /* Touch screens: no hover tooltips. */

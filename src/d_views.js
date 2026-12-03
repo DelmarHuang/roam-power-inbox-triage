@@ -374,6 +374,308 @@ function viewBoard(snap) {
   return `<div class="rp-single">${masterTools()}<div class="rp-board">${cols}</div></div>`;
 }
 
+/* ------------------------------------------------------------- stats view */
+
+/* Color values for charts (CSS classes can't color the slices of a conic gradient). [light, dark] */
+const HEX = {
+  blue: ["#2D4CC2", "#93A6FF"], teal: ["#1F8A73", "#5FD0B5"], green: ["#4E8A2B", "#9CCB6F"], amber: ["#B57610", "#EBB55A"],
+  coral: ["#C4532E", "#F08C74"], rose: ["#B6436E", "#EC8DB2"], violet: ["#6B57C9", "#A99BF2"], slate: ["#5F687A", "#A6AEBB"],
+};
+const isDark = () => !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+const hexOf = (c) => (HEX[c] || HEX.blue)[isDark() ? 1 : 0];
+function mixHex(a, b, t) {
+  const p = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const [x, y] = [p(a), p(b)];
+  return `#${x.map((v, i) => Math.round(v + (y[i] - v) * t).toString(16).padStart(2, "0")).join("")}`;
+}
+const NONE_HEX = () => (isDark() ? "#4A515E" : "#B7BEC9");
+/* Each category gets its own color (or the next one in the palette); its projects get their own or lighter shades. */
+function statsColors(tree) {
+  const map = { none: NONE_HEX() };
+  if (!tree) return map;
+  const bg = isDark() ? "#161A21" : "#FDFDFB";
+  tree.roots.forEach((r, i) => {
+    const base = hexOf(r.color || BLOCK_COLORS[i % BLOCK_COLORS.length]);
+    map[r.uid] = base;
+    const shade = (n, k) => {
+      n.children.forEach((c, j) => {
+        map[c.uid] = c.color ? hexOf(c.color) : mixHex(map[n.uid], bg, Math.min(0.7, 0.15 + (k ? 0.1 : 0) + j * 0.2));
+        shade(c, k + 1);
+      });
+    };
+    shade(r, 0);
+  });
+  return map;
+}
+function donutCss(parts) {
+  const total = parts.reduce((n, p) => n + p.mins, 0);
+  if (!total) return "var(--rule)";
+  let acc = 0;
+  return `conic-gradient(${parts.map((p) => `${p.color} ${(acc / total) * 100}% ${((acc += p.mins) / total) * 100}%`).join(", ")})`;
+}
+function statsTitle(r) {
+  if (r.kind === "day") return `${WEEKDAYS[r.from.getDay()]} <span>${MON3[r.from.getMonth()]} ${r.from.getDate()}</span>`;
+  if (r.kind === "week") return `Week ${weekNum(r.from)} <span>${weekRange(r.from)}</span>`;
+  if (r.kind === "month") return `${MONTHS[r.from.getMonth()]} <span>${r.from.getFullYear()}</span>`;
+  if (r.kind === "quarter") return `Q${Math.floor(r.from.getMonth() / 3) + 1} <span>${r.from.getFullYear()}</span>`;
+  return `Stats <span>${MON3[r.from.getMonth()]} ${r.from.getDate()} – ${MON3[r.to.getMonth()]} ${r.to.getDate()}</span>`;
+}
+const statCard = (title, sub, inner, cls = "") =>
+  `<section class="rp-stcard ${cls}"><div class="rp-sthead"><h2>${title}</h2>${sub ? `<span>${sub}</span>` : ""}</div>${inner}</section>`;
+const kpi = (label, big, small) => `<div class="rp-kpi"><div class="rp-kpil">${label}</div><div class="rp-kpib">${big}</div><div class="rp-kpisub">${small}</div></div>`;
+
+function goalsNote(goals) {
+  const bad = goals.filter((g) => !g.ok).map((g) => g.name);
+  if (!bad.length) return "All on pace";
+  return `${esc(bad.slice(0, 2).join(" and "))}${bad.length > 2 ? ` and ${bad.length - 2} more` : ""} ${bad.length === 1 ? "needs" : "need"} attention`;
+}
+function viewStats(snap) {
+  const r = statsRange();
+  const org = organize(snap);
+  const tree = org.tree;
+  const d = statsData(r, snap);
+  const prev = statsData(r.prev, snap);
+  const col = statsColors(tree);
+  const t = today();
+  const kinds = [["day", "Day"], ["week", "Week"], ["month", "Month"], ["quarter", "Quarter"], ["custom", "Custom"]];
+  const atNow = r.live && r.kind !== "custom";
+  const nowLabel = { day: "Today", week: "This week", month: "This month", quarter: "This quarter" }[r.kind];
+  const nav =
+    r.kind === "custom"
+      ? `<label class="rp-stdate">From <input type="date" data-stfrom value="${ymd(r.from)}"></label><label class="rp-stdate">to <input type="date" data-stto value="${ymd(r.to)}"></label>`
+      : `<button class="rp-pill rp-icon" data-stnav="-1" title="Back">‹</button><button class="rp-pill rp-icon" data-stnav="1" title="Forward">›</button><button class="rp-pill ${atNow ? "rp-primary" : ""}" data-stnav="0">${nowLabel}</button>`;
+  const soFar = r.live ? (r.kind === "day" ? `so far, until ${tm(r.cutoff.min)}` : `so far, through ${WEEKDAYS[t.getDay()]} ${tm(r.cutoff.min)}`) : `${r.days} day${r.days === 1 ? "" : "s"}`;
+  const bar = `<div class="rp-stbar"><div class="rp-seg rp-seg-sm">${kinds.map(([k, l]) => `<button class="rp-pill ${r.kind === k ? "rp-on" : ""}" data-stkind="${k}">${l}</button>`).join("")}</div>${nav}<span class="rp-hint">${soFar}</span></div>`;
+
+  if (!d.total)
+    return `<div class="rp-single rp-stats">${bar}<div class="rp-scroll" data-scroll="stats"><div class="rp-stempty">
+      <div class="rp-modal-title">No time tracked ${r.live ? "yet" : "in this period"}</div>
+      <p>Stats adds up the timers in your day plans. Press ▶ on a task in Today (or use the Time Tracker extension) and the time shows up here, by category, project, time block and tag.</p></div></div></div>`;
+
+  // KPIs
+  const delta = d.total - prev.total;
+  const deltaTxt = prev.total || d.total ? `<b>${delta >= 0 ? "▲" : "▼"} ${fmtDur(Math.abs(delta))}</b> vs ${r.live ? `the same point ${r.prevName}` : r.prevName}` : "";
+  const plannedAll = Object.values(d.planned).reduce((n, x) => n + x.mins, 0);
+  const inBlocks = Object.values(d.blockTracked).reduce((n, x) => n + x.mins, 0);
+  const offAll = Object.values(d.offplan).reduce((n, x) => n + x, 0);
+  const estSum = d.estTasks.reduce((n, x) => n + x.est, 0);
+  const actSum = d.estTasks.reduce((n, x) => n + x.actual, 0);
+  const estPct = estSum ? Math.round(((actSum - estSum) / estSum) * 100) : null;
+  const goals = statsGoals(r, d, tree);
+  const onPace = goals.filter((g) => g.ok).length;
+  const kpis = `<div class="rp-kpis">
+    ${kpi("Tracked", fmtDur(d.total), deltaTxt)}
+    ${kpi("Inside planned blocks", plannedAll ? `${Math.round((inBlocks / plannedAll) * 100)}%` : "—", plannedAll ? `${fmtDur(inBlocks)} of ${fmtDur(plannedAll)} blocked${r.live ? " so far" : ""}` : "No timed blocks in this period")}
+    ${kpi("Estimates", estPct == null ? "—" : `${estPct > 0 ? "+" : estPct < 0 ? "−" : ""}${Math.abs(estPct)}%`, estPct == null ? "No finished tasks with an estimate" : `finished tasks took ${estPct >= 0 ? "longer" : "less time"} than estimated`)}
+    ${kpi("Goals", goals.length ? `${onPace} <small>of ${goals.length} on pace</small>` : "—", goals.length ? goalsNote(goals) : "Set goals in the Master list ⋯ menu or on Schedule")}
+  </div>`;
+
+  // Where your time went: categories, stacked by project; click to open.
+  const roots = tree ? tree.roots.map((n) => ({ n, mins: rollup(n, d.byNode) })).filter((x) => x.mins > 0) : [];
+  roots.sort((a, b) => b.mins - a.mins);
+  if (d.none) roots.push({ n: null, mins: d.none });
+  const max = Math.max(...roots.map((x) => x.mins), 1);
+  const prevRoot = (n) => (n ? rollup(n, prev.byNode) : prev.none);
+  ui.statsOpen = ui.statsOpen || {};
+  const catRows = roots
+    .map(({ n, mins }) => {
+      const key = n ? n.uid : "none";
+      const open = !!ui.statsOpen[key];
+      const kids = n ? n.children.map((c) => ({ c, mins: rollup(c, d.byNode) })).filter((x) => x.mins > 0).sort((a, b) => b.mins - a.mins) : [];
+      const own = n ? d.byNode[n.uid] || 0 : mins;
+      const segs = [...kids.map(({ c, mins: m }) => ({ name: c.label, mins: m, color: col[c.uid] })), ...(own ? [{ name: n ? `${n.label} (no project)` : "No project", mins: own, color: col[key] }] : [])];
+      const dp = mins - prevRoot(n);
+      const icon = n ? nodeIco({ ...n, color: n.color || BLOCK_COLORS[tree.roots.indexOf(n) % BLOCK_COLORS.length] }) : ICON.inbox;
+      const sub = open
+        ? `<div class="rp-stsub">${kids
+            .map(({ c, mins: m }) => {
+              const ms = c.children.map((g) => ({ g, m: rollup(g, d.byNode) })).filter((x) => x.m > 0);
+              return `<div class="rp-stprow"><span class="rp-stpname"><i style="background:${col[c.uid]}"></i>${esc(c.label)}</span><span class="rp-sttrack"><i style="width:${(m / max) * 100}%;background:${col[c.uid]}"></i></span><b>${fmtDur(m)}</b>
+                ${ms.length ? `<span class="rp-stnote">incl. ${ms.map((x) => `${esc(x.g.label)} ${fmtDur(x.m)}`).join(", ")}</span>` : ""}</div>`;
+            })
+            .join("")}${own && n ? `<div class="rp-stprow"><span class="rp-stpname"><i style="background:${col[key]}"></i>Directly in ${esc(n.label)}</span><span class="rp-sttrack"><i style="width:${(own / max) * 100}%;background:${col[key]}"></i></span><b>${fmtDur(own)}</b></div>` : ""}
+            ${!n ? `<div class="rp-stnote">Tasks that aren't filed under a project. Still counted in the total.</div>` : ""}</div>`
+        : "";
+      return `<div class="rp-stcat"><button class="rp-strow" data-stopen="${esc(key)}" aria-expanded="${open}">
+          <span class="rp-stcname"><span class="rp-stcaret">${open ? "▾" : "▸"}</span>${icon}<span>${esc(n ? n.label : "No project")}</span></span>
+          <span class="rp-stbarw"><span class="rp-stbar2" style="width:${(mins / max) * 100}%">${segs.map((sg) => `<i title="${esc(`${sg.name}: ${fmtDur(sg.mins)}`)}" style="flex:${sg.mins};background:${sg.color}"></i>`).join("")}</span></span>
+          <span class="rp-stnum"><b>${fmtDur(mins)}</b> <small>${Math.round((mins / d.total) * 100)}%</small><br><small>${dp === 0 ? `same as ${r.prevName}` : `${dp > 0 ? "▲" : "▼"} ${fmtDur(Math.abs(dp))}`}</small></span></button>${sub}</div>`;
+    })
+    .join("");
+  const where = statCard("Where your time went", "Category › project › milestone · click a row to open it", `<div class="rp-stcats">${catRows}</div>`);
+
+  // The split: one donut for the period, small ones per day / week / month.
+  const parts = roots.map(({ n, mins }) => ({ key: n ? n.uid : "none", name: n ? n.label : "No project", mins, color: col[n ? n.uid : "none"] }));
+  const legend = parts.map((p) => `<span class="rp-stleg"><i style="background:${p.color}"></i>${esc(p.name)} <b>${Math.round((p.mins / d.total) * 100)}%</b></span>`).join("");
+  const small = statsSmall(r, d, snap, col, parts);
+  const split = statCard(
+    "The split",
+    "",
+    `<div class="rp-stsplit"><div class="rp-donut rp-donutbig" style="background:${donutCss(parts)}" role="img" aria-label="Share of tracked time by category"><div><b>${fmtDur(d.total)}</b><small>${r.live ? "so far" : "tracked"}</small></div></div>
+     <div class="rp-stlegend">${legend}</div></div>${small}`
+  );
+
+  // Estimates vs actual by kind of task (own tags of finished tasks).
+  const hid = new Set(hiddenTags());
+  const byTag = {};
+  for (const x of d.estTasks)
+    for (const tg of new Set(x.tags.map((y) => y.toLowerCase())))
+      if (!hid.has(tg)) {
+        const b = (byTag[tg] = byTag[tg] || { name: x.tags.find((y) => y.toLowerCase() === tg), n: 0, est: 0, act: 0 });
+        b.n++;
+        b.est += x.est;
+        b.act += x.actual;
+      }
+  const tagRows = Object.values(byTag)
+    .sort((a, b) => b.n - a.n)
+    .map((b) => {
+      const pc = Math.round(((b.act - b.est) / b.est) * 100);
+      const w = (Math.min(Math.abs(pc), 50) / 50) * 50;
+      return `<div class="rp-estrow"><span class="rp-sttag">#${esc(b.name)}</span><span class="rp-stn">${b.n}</span>
+        <span class="rp-div"><i class="rp-div0"></i><i class="${pc >= 0 ? "rp-divover" : "rp-divunder"}" style="left:${pc >= 0 ? 50 : 50 - w}%;width:${w}%"></i></span>
+        <b class="${pc > 25 ? "rp-warntxt" : ""}">${pc > 0 ? "+" : pc < 0 ? "−" : ""}${Math.abs(pc)}%</b><span class="rp-stnote">${fmtDur(b.est)} estimated → ${fmtDur(b.act)} tracked</span></div>`;
+    })
+    .join("");
+  const est = statCard(
+    "Estimates vs actual, by kind of task",
+    "Finished tasks with a ~estimate, by their own tags",
+    d.estTasks.length
+      ? `${tagRows ? `<div class="rp-estrow rp-esthead"><span>Tag</span><span class="rp-stn">Tasks</span><span class="rp-divlab"><span>under</span><span>on target</span><span>over</span></span><span>Average</span></div>${tagRows}` : `<div class="rp-empty">None of them have tags yet. Tag tasks by kind (#writing, #calls) to compare.</div>`}
+        <div class="rp-stfoot">All ${d.estTasks.length} finished task${d.estTasks.length === 1 ? "" : "s"} with an estimate: ${fmtDur(estSum)} estimated → <b>${fmtDur(actSum)}</b> tracked (${estPct > 0 ? "+" : estPct < 0 ? "−" : ""}${Math.abs(estPct)}%).</div>`
+      : `<div class="rp-empty">No finished tasks with an estimate in this period. Add one like ~45m to a task line.</div>`
+  );
+
+  // Planned vs tracked, by kind of block.
+  const bkeys = [...new Set([...Object.keys(d.planned), ...Object.keys(d.blockTracked)])].sort((a, b) => (d.planned[b]?.mins || 0) - (d.planned[a]?.mins || 0));
+  const brow = bkeys
+    .map((k) => {
+      const name = (d.planned[k] || d.blockTracked[k]).name;
+      const pl = d.planned[k]?.mins || 0;
+      const tr = d.blockTracked[k]?.mins || 0;
+      return `<div class="rp-stblock ${colorCls(name)}"><div><span>${esc(name)}</span><span><b>${fmtDur(tr)}</b>${pl ? ` of ${fmtDur(pl)}` : " (no block planned)"}</span></div>
+        <span class="rp-sttrack rp-stbig"><i style="width:${pl ? Math.min(100, (tr / pl) * 100) : 100}%"></i></span></div>`;
+    })
+    .join("");
+  const offParts = Object.entries(d.offplan).map(([k, m]) => ({ name: k === "none" ? "No project" : tree?.nodes[k]?.label || "?", mins: m, color: col[k] })).sort((a, b) => b.mins - a.mins);
+  const off = offAll
+    ? `<div class="rp-stoff"><div><span>Off-plan</span><b>${fmtDur(offAll)}</b></div><span class="rp-stbar2 rp-stoffbar">${offParts.map((p) => `<i style="flex:${p.mins};background:${p.color}"></i>`).join("")}</span>
+       <div class="rp-stnote">${offParts.map((p) => `${esc(p.name)} ${fmtDur(p.mins)}`).join(" · ")}</div></div>`
+    : "";
+  const pvt = statCard("Planned vs tracked", "Time tracked inside each kind of time block", `<div class="rp-stblocks">${brow || `<div class="rp-empty">No time blocks in this period.</div>`}</div>${off}`);
+
+  // Goals and limits.
+  const goalHtml = goals.length
+    ? goals
+        .map((g) => {
+          const pc = Math.round((g.mins / Math.max(1, g.target)) * 100);
+          return `<div class="rp-stgoal"><span class="rp-ring" style="background:conic-gradient(${g.color} 0 ${Math.min(100, pc)}%, var(--rule) 0)"><b>${pc}%</b></span>
+            <div><div class="rp-stgname">${esc(g.name)}</div><div class="rp-stnote">${esc(g.rule)} · <span class="${g.ok ? "rp-oktxt" : "rp-warntxt"}">${esc(g.status)}</span></div></div></div>`;
+        })
+        .join("")
+    : `<div class="rp-empty">No goals yet. Give a project a time goal from its ⋯ menu in the Master list, or a kind of time block from its total on Schedule.</div>`;
+  const goalsCard = statCard("Goals &amp; limits", "Projects: ⋯ in the Master list · Time blocks: on Schedule", `<div class="rp-stgoals">${goalHtml}</div>`);
+
+  // Tags, with hide buttons.
+  const inherit = setting("tagsInherited", false) === true;
+  const tagMap = inherit ? d.tagsAround : d.tags;
+  const tlist = Object.entries(tagMap).filter(([k]) => !hid.has(k)).sort((a, b) => b[1].mins - a[1].mins);
+  const tmax = Math.max(...tlist.map(([, x]) => x.mins), 1);
+  const tagHtml = tlist.length
+    ? tlist
+        .map(([k, x]) => `<div class="rp-sttagrow"><span class="rp-sttag">#${esc(x.name)}</span><span class="rp-sttrack"><i style="width:${(x.mins / tmax) * 100}%"></i></span><b>${fmtDur(x.mins)}</b>
+          <button class="rp-sthide" data-sthide="${esc(k)}" title="Hide #${esc(x.name)} from stats" aria-label="Hide #${esc(x.name)} from stats"><svg viewBox="0 0 24 24" class="rp-ico"><path d="M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c6 0 9.5 7 9.5 7a17 17 0 0 1-2.6 3.4M6.2 6.3C3.8 8 2.5 12 2.5 12S6 19 12 19a9.6 9.6 0 0 0 4.4-1"/></svg></button></div>`)
+        .join("")
+    : `<div class="rp-empty">No tags on the tasks you tracked${hid.size ? " (other than hidden ones)" : ""}.</div>`;
+  const hidHtml = hid.size
+    ? `<div class="rp-sthidden"><span>Hidden:</span>${[...hid].map((k) => `<button data-stshow="${esc(k)}" title="Show #${esc(k)} again">#${esc(k)} ↺</button>`).join("")}</div>`
+    : "";
+  const tags = statCard(
+    "Tags",
+    "Tags overlap, so they never add up to the total",
+    `<div class="rp-sttags">${tagHtml}</div><label class="rp-toggle rp-stinherit"><input type="checkbox" data-stinherit ${inherit ? "checked" : ""}> Include tags from the blocks and projects around each task</label>${hidHtml}`
+  );
+
+  return `<div class="rp-single rp-stats">${bar}<div class="rp-scroll" data-scroll="stats">${kpis}
+    <div class="rp-stgrid"><div class="rp-stmain">${where}${split}${est}</div><div class="rp-stside">${pvt}${goalsCard}${tags}</div></div></div></div>`;
+}
+
+/* Small donuts: per day for a week (or a short custom range), per week for a month, per month for a quarter. */
+function statsSmall(r, d, snap, col, parts) {
+  if (r.kind === "day") return "";
+  const t = today();
+  const buckets = [];
+  const span = r.days;
+  if (r.kind === "week" || (r.kind === "custom" && span <= 14)) {
+    for (let i = 0; i < span; i++) {
+      const day = addDays(r.from, i);
+      buckets.push({ label: r.kind === "week" ? WEEKDAYS[day.getDay()].slice(0, 3) : `${MON3[day.getMonth()]} ${day.getDate()}`, days: [day], now: sameDay(day, t) });
+    }
+  } else if (r.kind === "quarter") {
+    for (let m = 0; m < 3; m++) {
+      const f = new Date(r.from.getFullYear(), r.from.getMonth() + m, 1);
+      const days = [];
+      for (let x = f; x.getMonth() === f.getMonth(); x = addDays(x, 1)) days.push(x);
+      buckets.push({ label: MON3[f.getMonth()], days, now: monthKey(f) === monthKey(t) });
+    }
+  } else {
+    for (let ws = weekStartOf(r.from); ws <= r.to; ws = addDays(ws, 7)) {
+      const days = [...Array(7)].map((_, i) => addDays(ws, i)).filter((x) => x >= r.from && x <= r.to);
+      buckets.push({ label: `Wk ${weekNum(ws)}`, days, now: sameDay(weekStartOf(t), ws) });
+    }
+  }
+  const order = parts.map((p) => p.key);
+  const cells = buckets
+    .map((b) => {
+      const sum = {};
+      for (const day of b.days) for (const [k, m] of Object.entries(d.byDay[ymd(day)] || {})) sum[k] = (sum[k] || 0) + m;
+      const tot = Object.values(sum).reduce((n, x) => n + x, 0);
+      const future = b.days[0] > t;
+      let planned = 0;
+      if (future) for (const day of b.days) planned += dayLoad(day, snap).blocks;
+      const ps = order.filter((k) => sum[k]).map((k) => ({ mins: sum[k], color: col[k] }));
+      return `<div class="rp-stday ${b.now ? "rp-now" : ""}"><span class="rp-donut ${tot ? "" : "rp-donutempty"}" style="${tot ? `background:${donutCss(ps)}` : ""}"><b>${tot ? fmtMin(tot) : future && planned ? fmtMin(planned) : "–"}</b></span><span>${esc(b.label)}</span></div>`;
+    })
+    .join("");
+  return `<div class="rp-stsmall"><div class="rp-stnote">${r.kind === "quarter" ? "Month by month" : buckets.length && buckets[0].days.length > 1 ? "Week by week" : "Day by day"}${buckets.some((b) => b.days[0] > t) ? " · dashed: still to come (planned time in blocks)" : ""}</div><div class="rp-stdays" style="grid-template-columns:repeat(${Math.min(buckets.length, 7)},minmax(0,1fr))">${cells}</div></div>`;
+}
+
+/* Goals for the period: project goals (scaled to the period's length) and weekly goals for kinds of time blocks. */
+function statsGoals(r, d, tree) {
+  const out = [];
+  const elapsed = r.live ? (Math.round((today() - r.from) / DAY_MS) + r.cutoff.min / 1440) / r.days : 1;
+  const scale = (g) => {
+    if (g.per === "day") return g.mins * r.days;
+    if (g.per === "week") return (g.mins * r.days) / 7;
+    const dim = new Date(r.from.getFullYear(), r.from.getMonth() + 1, 0).getDate();
+    return (g.mins * r.days) / dim;
+  };
+  const push = (name, mins, g, kind, color) => {
+    const target = Math.round(scale(g));
+    const rule = `${kind === "goal" ? "goal" : "limit"} ${estText(g.mins)} a ${g.per}`;
+    let status;
+    let ok;
+    if (kind === "goal") {
+      if (mins >= target) [status, ok] = ["met ✓", true];
+      else {
+        ok = mins >= target * elapsed;
+        status = `${ok ? "on pace" : "behind"} · ${fmtDur(target - mins)} to go`;
+      }
+    } else {
+      ok = mins <= target;
+      status = ok ? (mins > target * 0.8 ? `${fmtDur(target - mins)} before the limit` : `under the limit · ${fmtDur(target - mins)} left`) : `${fmtDur(mins - target)} over the limit`;
+      if (ok && mins > target * Math.max(elapsed, 0.8)) ok = false;
+    }
+    out.push({ name, mins, target, rule, status, ok, color: kind === "limit" && !ok ? "var(--warn)" : color });
+  };
+  if (tree) {
+    const col = statsColors(tree);
+    for (const n of Object.values(tree.nodes)) for (const kind of ["goal", "limit"]) if (n[kind]) push(n.label, rollup(n, d.byNode), n[kind], kind, col[n.uid]);
+  }
+  for (const [k, g] of Object.entries(getBlockGoals()))
+    for (const kind of ["goal", "limit"]) if (g[kind]) push(`${g.name} blocks`, d.blockTracked[k]?.mins || 0, g[kind], kind, colorFor(g.name) ? hexOf(colorFor(g.name)) : "var(--accent)");
+  return out;
+}
+
 /* ------------------------------------------------------------------ header */
 
 function headerTitle() {
@@ -393,6 +695,8 @@ function headerTitle() {
       const b = new Date(d.getFullYear(), d.getMonth() + 10, 1);
       return `Months <span>${MON3[a.getMonth()]} ${a.getFullYear()} – ${MON3[b.getMonth()]} ${b.getFullYear()}</span>`;
     }
+    case "stats":
+      return statsTitle(statsRange());
     case "process":
       return `Process <span>${ui.proc?.source === "inbox" ? "Inbox" : "Triage"}</span>`;
     default:
@@ -431,8 +735,10 @@ function headerHtml(snap) {
     </div>
     <div class="rp-controls">
       <div class="rp-seg rp-viewtabs">${tab("master", "Master list")}${tab("months", "Months")}${tab("weeks", "Weeks")}${tab("schedule", "Schedule")}${tab("days", "Days")}${tab("day", "Today")}</div>
-      ${v !== "master" && v !== "process" ? `<button class="rp-pill rp-icon" data-nav="-1" title="Back">‹</button><button class="rp-pill rp-icon" data-nav="1" title="Forward">›</button><button class="rp-pill ${atNow ? "rp-primary" : ""}" data-nav="0" title="${atNow ? "You're on the current period" : `Go to ${nowLabel.toLowerCase()}`}">${nowLabel}</button>` : ""}
+      ${v !== "master" && v !== "process" && v !== "stats" ? `<button class="rp-pill rp-icon" data-nav="-1" title="Back">‹</button><button class="rp-pill rp-icon" data-nav="1" title="Forward">›</button><button class="rp-pill ${atNow ? "rp-primary" : ""}" data-nav="0" title="${atNow ? "You're on the current period" : `Go to ${nowLabel.toLowerCase()}`}">${nowLabel}</button>` : ""}
       ${["weeks", "months", "schedule", "days"].includes(v) ? `<button class="rp-pill ${showDue() ? "rp-dueon" : ""}" data-act-global="toggledue" title="Show due dates of tasks, projects and milestones on the calendar">◆<span class="rp-tl"> Due dates</span></button>` : ""}
+      <span class="rp-cspace"></span>
+      <button class="rp-pill rp-statsbtn ${v === "stats" ? "rp-primary" : ""}" data-view="stats" title="Stats: where your time went">${ICON.pie}<span class="rp-tl"> Stats</span></button>
       <button class="rp-pill rp-undo" data-act-global="undo" ${undoStack.length ? "" : "disabled"} title="${undoStack.length ? `Undo ${esc(undoStack[undoStack.length - 1].label)} (⌘Z)` : "Nothing to undo"}">↶<span class="rp-tl"> Undo</span></button>
       <button class="rp-pill rp-icon rp-refresh" data-act-global="refresh" title="Refresh">⟳</button>
       <button class="rp-pill rp-icon" data-act-global="close" title="Close (Esc)">✕</button>
@@ -477,7 +783,7 @@ function render() {
     snap = snapshot();
     ui.lastCount = snap.tasks.filter((x) => !x.someday).length;
     organize(snap);
-    const views = { day: viewDay, days: viewDays, weeks: viewWeeks, months: viewMonths, schedule: viewSchedule, process: viewProcess };
+    const views = { day: viewDay, days: viewDays, weeks: viewWeeks, months: viewMonths, schedule: viewSchedule, process: viewProcess, stats: viewStats };
     const body = views[ui.view] ? views[ui.view](snap) : ui.masterMode === "due" ? viewBoard(snap) : viewMiller(snap);
     if (ui.pop && !snap.taskMap[ui.pop]) ui.pop = null; // done or deleted: close the popup
     const pop = ui.pop ? `<div class="rp-popbg"><div class="rp-pop">${taskDetail(ui.pop, snap, organize(snap))}</div></div>` : "";

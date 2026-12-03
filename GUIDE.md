@@ -35,6 +35,19 @@ Each view has a sidebar with tabs:
 
 The **◆ Due dates** button on Weeks, Months, Schedule and Days marks when tasks, projects and milestones are due.
 
+### Stats
+
+The **Stats** button on the right of the toolbar shows where your tracked time went, for a day, a week, a month, a quarter or a custom range. Time comes from the timers in your day plans.
+
+- **Where your time went:** each category's total, stacked by project. Click a category to see its projects and milestones. Time rolls up from milestones to projects to categories, so every minute counts once; time on tasks without a project shows as "No project". Each figure is compared with the same point in the previous period.
+- **The split:** the share of each category, and small donuts per day (or per week in a month, per month in a quarter). Days still to come show their planned time.
+- **Estimates vs actual, by kind of task:** for finished tasks with an estimate, grouped by their own tags, how much over or under you went on average.
+- **Planned vs tracked:** how much of each kind of time block you filled with tracked time, and how much you tracked outside any block.
+- **Goals & limits:** project goals (from the Master list) and weekly goals for kinds of blocks (from Schedule), scaled to the period, and whether you're on pace.
+- **Tags:** time by tag. Tags overlap, so they never add up to the total. Only a task's own tags count, unless you tick the box to include tags from the blocks and projects around it. A tag's hide button takes it out of Stats; bring it back from the Hidden list underneath, or edit the list in Settings.
+
+![Stats: tracked time by category and project, planned vs tracked time blocks](https://raw.githubusercontent.com/ymshulman/roam-block-and-conquer/main/docs/screenshots/stats.png)
+
 ### Editing tasks
 
 Hover a task and click **⋮** for its details: edit its text, plan it, set its due date, move it to a project, or delete it. You can also click a task's text to edit it in place (Enter saves, Esc cancels), or right-click a task for its details.
@@ -99,5 +112,6 @@ In Roam's **Settings → Block & Conquer**:
 - **Better Tasks user?:** Automatic, Yes or No.
 - **Page namespace:** where Block & Conquer's pages live. If you change it, the planner offers to rename existing pages.
 - **Triage threshold:** how many days old an unfiled task must be to count as Triage (default: 90).
+- **Tags hidden from Stats:** a comma-separated list; tags you hide in Stats are added here.
 - **Link in Roam's left sidebar:** on or off.
 - **Mirror projects to Time Tracker:** on or off (see below).

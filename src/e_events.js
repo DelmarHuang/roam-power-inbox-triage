@@ -108,6 +108,7 @@ async function onClick(e) {
     }
   }
   let el;
+  if (ui.view === "stats" && onStatsClick(t)) return;
   if ((el = closestData(t, "view"))) {
     if (el.dataset.view === "weeks" && ui.view !== "weeks") ui.scrollToWeek = ymd(weekStartOf(ui.date));
     ui.view = el.dataset.view;
@@ -310,6 +311,57 @@ async function onClick(e) {
         for (const p of Object.values(getDayPlans())) for (const s of p.sections) for (const en of s.entries) if (en.uid === info.entryUid && en.open) await stopSession(en.open);
       });
   }
+}
+
+/* Stats: period, navigation, opening a category, hiding and showing tags. Returns true when handled. */
+function onStatsClick(t) {
+  const st = (ui.stats = ui.stats || { kind: "week", anchor: today() });
+  let el;
+  if ((el = closestData(t, "stkind"))) {
+    const k = el.dataset.stkind;
+    if (k === "custom" && st.kind !== "custom") {
+      const r = statsRange();
+      st.from = r.from;
+      st.to = r.to < today() ? r.to : today();
+    }
+    st.kind = k;
+    render();
+    return true;
+  }
+  if ((el = closestData(t, "stnav"))) {
+    const n = Number(el.dataset.stnav);
+    const a = st.anchor;
+    if (n === 0) st.anchor = today();
+    else if (st.kind === "day") st.anchor = addDays(a, n);
+    else if (st.kind === "week") st.anchor = addDays(a, 7 * n);
+    else if (st.kind === "month") st.anchor = new Date(a.getFullYear(), a.getMonth() + n, 1);
+    else if (st.kind === "quarter") st.anchor = new Date(a.getFullYear(), a.getMonth() + 3 * n, 1);
+    render();
+    return true;
+  }
+  if ((el = closestData(t, "stopen"))) {
+    ui.statsOpen = ui.statsOpen || {};
+    ui.statsOpen[el.dataset.stopen] = !ui.statsOpen[el.dataset.stopen];
+    render();
+    return true;
+  }
+  if ((el = closestData(t, "sthide"))) {
+    setHiddenTags([...hiddenTags(), el.dataset.sthide]);
+    toast(`#${el.dataset.sthide} is hidden from Stats. Click it under Hidden to bring it back.`);
+    render();
+    return true;
+  }
+  if ((el = closestData(t, "stshow"))) {
+    setHiddenTags(hiddenTags().filter((x) => x !== el.dataset.stshow));
+    render();
+    return true;
+  }
+  if (t.matches && t.matches("input[data-stinherit]")) {
+    extAPI.settings.set("tagsInherited", t.checked);
+    render();
+    return true;
+  }
+  return false;
 }
 
 async function onProc(cmd) {
@@ -886,6 +938,11 @@ function onInput(e) {
   }
 }
 function onChange(e) {
+  if (e.target.matches("[data-stfrom], [data-stto]") && e.target.value) {
+    const st = (ui.stats = ui.stats || { kind: "custom", anchor: today() });
+    st[e.target.matches("[data-stfrom]") ? "from" : "to"] = parseYmd(e.target.value);
+    return render();
+  }
   if (e.target.matches("[data-tplselect]")) {
     ui.sched.tpl = e.target.value;
     render();
@@ -1190,6 +1247,7 @@ function onload({ extensionAPI }) {
       { id: "prefix", name: "Page namespace", description: "Pages are <namespace>/Projects, <namespace>/Schedule templates and <namespace>/2026 (one per year).", action: { type: "input", placeholder: "Block & Conquer" } },
       { id: "ttMirror", name: "Mirror projects to Time Tracker", description: "Keeps your categories, projects and milestones as plain-text Time Tracker categories on [[roam/depot/time tracker]], below your own. Requires the Time Tracker extension.", action: { type: "switch", onChange: () => setTimeout(syncTimeTracker, 0) } },
       { id: "staleDays", name: "Triage threshold (days)", action: { type: "input", placeholder: "90" } },
+      { id: "hiddenTags", name: "Tags hidden from Stats", description: "Comma-separated. Hide a tag from Stats with its button there; edit the list here.", action: { type: "input", placeholder: "e.g. later, ref" } },
     ],
   });
   addStyle();
@@ -1217,6 +1275,7 @@ function onload({ extensionAPI }) {
   cmd("Block & Conquer: Months", () => openPanel("months"));
   cmd("Block & Conquer: Schedule (time blocks)", () => openPanel("schedule"));
   cmd("Block & Conquer: Master list", () => openPanel("master"));
+  cmd("Block & Conquer: Stats", () => openPanel("stats"));
   for (const [label, fn] of blockCommands) {
     cmd(label, async () => {
       const f = api().ui.getFocusedBlock();

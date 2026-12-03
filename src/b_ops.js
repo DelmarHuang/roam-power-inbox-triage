@@ -164,16 +164,22 @@ function getTaskContexts() {
   return { direct, around };
 }
 
-function organize(snap) {
-  if (snap.org) return snap.org;
-  const tree = getTree();
-  const org = { tree, inbox: [], someday: [], triage: [], nodeOf: {} };
-  const ctx = tree ? getTaskContexts() : { direct: {}, around: {} };
+/* The node a block belongs to: the project it names in its project attribute, else the deepest node it mentions,
+ * else the deepest node mentioned around it (its parents and its page). Titles are lowercase. */
+function resolveNode(tree, project, direct, around) {
+  if (!tree) return null;
   const deepest = (titles) => {
     let best = null;
     for (const t of titles || []) for (const n of tree.byTitle[t] || []) if (!best || n.depth > best.depth) best = n;
     return best;
   };
+  return (project && deepest([project.toLowerCase()])) || deepest(direct) || deepest(around);
+}
+function organize(snap) {
+  if (snap.org) return snap.org;
+  const tree = getTree();
+  const org = { tree, inbox: [], someday: [], triage: [], nodeOf: {} };
+  const ctx = tree ? getTaskContexts() : { direct: {}, around: {} };
   const staleCut = Date.now() - staleDays() * DAY_MS;
   for (const task of snap.tasks) {
     task.text = plain(task.raw);
@@ -181,16 +187,9 @@ function organize(snap) {
       org.someday.push(task);
       continue;
     }
-    let node = null;
-    if (tree) {
-      if (task.project) node = deepest([task.project.toLowerCase()]);
-      if (!node) node = deepest(ctx.direct[task.uid]);
-      if (!node) {
-        const around = new Set(ctx.around[task.uid] || []);
-        around.add(task.page.toLowerCase());
-        node = deepest(around);
-      }
-    }
+    const around = new Set(ctx.around[task.uid] || []);
+    around.add(task.page.toLowerCase());
+    const node = resolveNode(tree, task.project, ctx.direct[task.uid], around);
     if (node) {
       node.tasks.push(task);
       org.nodeOf[task.uid] = node;
@@ -1050,3 +1049,206 @@ function pickNode(org) {
   );
 }
 
+
+/* ------------------------------------------------------------------- stats
+ * Time comes from the timers in day plans (Time Tracker's log format). Each logged entry belongs to its task's
+ * node on the Projects page; time rolls up to the node's parents, so a category's total includes its projects
+ * and milestones, and every minute counts once in the total. Tags are a second, separate lens: a task's own tags
+ * (#calls), optionally plus the tags around it; tags overlap, so they never add up to the total. */
+
+/* What we need from a task that may be done (and so isn't in the open-task list): its line, page, references,
+ * the references and lines around it, and its child lines (for a project attribute). Cached per snapshot. */
+function blockInfo(uid, snap) {
+  snap.binfo = snap.binfo || {};
+  if (uid in snap.binfo) return snap.binfo[uid];
+  let r = null;
+  try {
+    r = api().data.pull(
+      "[:block/string {:block/page [:node/title]} {:block/refs [:node/title]} {:block/parents [:block/string :node/title {:block/refs [:node/title]}]} {:block/children [:block/string]}]",
+      [":block/uid", uid]
+    );
+  } catch (e) {}
+  if (!r || r[":block/string"] == null) return (snap.binfo[uid] = null);
+  const titles = (xs) => (xs || []).map((x) => x[":node/title"]).filter(Boolean);
+  const parents = r[":block/parents"] || [];
+  return (snap.binfo[uid] = {
+    raw: r[":block/string"],
+    page: (r[":block/page"] && r[":block/page"][":node/title"]) || "",
+    refs: titles(r[":block/refs"]),
+    around: parents.flatMap((p) => titles(p[":block/refs"])),
+    aroundLines: parents.map((p) => p[":block/string"] || "").filter(Boolean),
+    kids: (r[":block/children"] || []).map((c) => c[":block/string"] || ""),
+  });
+}
+/* #tags written on a line (not plain [[links]]), minus project names, type tags and #someday. */
+const TAG_RE = /#\[\[([^\]]+)\]\]|(?:^|[\s(])#([\w\-/]+)/g;
+const NOT_TAGS = new Set(["someday", "category", "project", "milestone", "todo", "done"]);
+function lineTags(s) {
+  const out = [];
+  // Project pages are matched exactly, as Roam does: #writing is a tag even with a [[Writing]] project.
+  const hier = new Set(hierTitles);
+  for (const m of String(s || "").matchAll(TAG_RE)) {
+    const t = (m[1] || m[2]).trim();
+    const k = t.toLowerCase();
+    if (!t || NOT_TAGS.has(k) || hier.has(t) || titleToDate(t)) continue;
+    out.push(t);
+  }
+  return out;
+}
+const hiddenTags = () =>
+  String(setting("hiddenTags", ""))
+    .split(",")
+    .map((x) => x.trim().replace(/^#/, "").toLowerCase())
+    .filter(Boolean);
+async function setHiddenTags(list) {
+  extAPI.settings.set("hiddenTags", [...new Set(list)].join(", "));
+}
+
+/* Who a tracked task belongs to, and its tags: {node, own:[tags], around:[tags], raw, done, estimate}. */
+function taskFacts(uid, snap, org) {
+  snap.tfacts = snap.tfacts || {};
+  if (snap.tfacts[uid]) return snap.tfacts[uid];
+  const open = snap.taskMap[uid];
+  const info = blockInfo(uid, snap);
+  const raw = open ? open.raw : info ? info.raw : "";
+  let node = open ? org.nodeOf[uid] || null : null;
+  if (!node && info && org.tree) {
+    const projLine = info.kids.find((k) => attrNamesFor("project").some((n) => k.startsWith(`${n}::`)));
+    const project = projLine ? linkOf(projLine.slice(projLine.indexOf("::") + 2)) : null;
+    const around = new Set(info.around.map((x) => x.toLowerCase()));
+    if (info.page) around.add(info.page.toLowerCase());
+    node = resolveNode(org.tree, project, info.refs.map((x) => x.toLowerCase()), around);
+  }
+  const aroundTags = [];
+  if (info) for (const l of info.aroundLines) aroundTags.push(...lineTags(l));
+  for (let n = node; n; n = n.parent) aroundTags.push(...lineTags(n.raw));
+  return (snap.tfacts[uid] = { node, raw, done: !open && DONE_RE.test(raw), own: lineTags(raw), around: aroundTags, estimate: parseEstimate(raw) });
+}
+
+/* Minutes logged in a day-plan entry, up to a time of day (for comparing "the same point" of an earlier period). */
+function entryMinutes(e, untilMin, isToday) {
+  if (untilMin == null) return e.minutes + (isToday && e.open ? openMinutes(e.open) : 0);
+  let n = minutesIn(e.raw);
+  for (const x of e.sessions) {
+    const m = x.raw.match(/^`(\d{1,2}):(\d{2})`/);
+    if (m && +m[1] * 60 + +m[2] <= untilMin) n += minutesIn(x.raw);
+  }
+  return n;
+}
+
+/* Everything Stats shows for one period. range: {from, to, cutoff?: {date, min}} (cutoff = "so far"). */
+function statsData(range, snap) {
+  const org = organize(snap);
+  const t0 = today();
+  const nowMin = new Date().getHours() * 60 + new Date().getMinutes();
+  const items = [];
+  for (const p of Object.values(snap.plans)) {
+    if (p.date < range.from || p.date > range.to) continue;
+    if (range.cutoff && p.date > range.cutoff.date) continue;
+    const until = range.cutoff && sameDay(p.date, range.cutoff.date) && !sameDay(p.date, t0) ? range.cutoff.min : null;
+    for (const s of p.sections)
+      for (const e of s.entries) {
+        const mins = entryMinutes(e, until, sameDay(p.date, t0));
+        if (mins > 0) items.push({ date: p.date, sec: s, e, mins });
+      }
+  }
+  const out = { total: 0, byNode: {}, none: 0, byDay: {}, blockTracked: {}, offplan: {}, items, tags: {}, tagsAround: {} };
+  const rootKey = (n) => {
+    while (n && n.parent) n = n.parent;
+    return n ? n.uid : "none";
+  };
+  for (const it of items) {
+    const f = it.e.taskUid ? taskFacts(it.e.taskUid, snap, org) : { node: null, own: [], around: [] };
+    it.facts = f;
+    out.total += it.mins;
+    if (f.node) out.byNode[f.node.uid] = (out.byNode[f.node.uid] || 0) + it.mins;
+    else out.none += it.mins;
+    const rk = rootKey(f.node);
+    const dk = ymd(it.date);
+    (out.byDay[dk] = out.byDay[dk] || {})[rk] = (out.byDay[dk][rk] || 0) + it.mins;
+    if (it.sec.start != null) {
+      const bk = colorKey(it.sec.name);
+      (out.blockTracked[bk] = out.blockTracked[bk] || { name: it.sec.name, mins: 0 }).mins += it.mins;
+    } else out.offplan[rk] = (out.offplan[rk] || 0) + it.mins;
+    for (const tg of new Set(f.own)) (out.tags[tg.toLowerCase()] = out.tags[tg.toLowerCase()] || { name: tg, mins: 0 }).mins += it.mins;
+    for (const tg of new Set([...f.own, ...f.around])) (out.tagsAround[tg.toLowerCase()] = out.tagsAround[tg.toLowerCase()] || { name: tg, mins: 0 }).mins += it.mins;
+  }
+  // Time planned in timed blocks, so far.
+  out.planned = {};
+  for (const p of Object.values(snap.plans)) {
+    if (p.date < range.from || p.date > range.to || p.date > t0) continue;
+    for (const s of p.sections) {
+      if (s.start == null) continue;
+      let len = s.end - s.start;
+      if (sameDay(p.date, t0) && range.cutoff) len = Math.max(0, Math.min(s.end, nowMin) - s.start);
+      if (len <= 0) continue;
+      const bk = colorKey(s.name);
+      (out.planned[bk] = out.planned[bk] || { name: s.name, mins: 0 }).mins += len;
+    }
+  }
+  // Finished tasks with an estimate, worked on in this period: estimate against all their tracked time.
+  out.estTasks = [];
+  const seen = new Set();
+  for (const it of items) {
+    const u = it.e.taskUid;
+    if (!u || seen.has(u)) continue;
+    seen.add(u);
+    const f = it.facts;
+    if (f.done && f.estimate && snap.minutes[u]) out.estTasks.push({ uid: u, est: f.estimate, actual: snap.minutes[u], tags: f.own });
+  }
+  return out;
+}
+/* Node totals with their children rolled in. */
+function rollup(n, byNode) {
+  return (byNode[n.uid] || 0) + n.children.reduce((k, c) => k + rollup(c, byNode), 0);
+}
+
+/* The period Stats shows: {kind, from, to, label, title, cutoff, prev}. */
+function statsRange() {
+  const st = (ui.stats = ui.stats || { kind: "week", anchor: today() });
+  const t = today();
+  const a = st.anchor;
+  let from;
+  let to;
+  if (st.kind === "day") from = to = a;
+  else if (st.kind === "week") {
+    from = weekStartOf(a);
+    to = addDays(from, 6);
+  } else if (st.kind === "month") {
+    from = new Date(a.getFullYear(), a.getMonth(), 1);
+    to = new Date(a.getFullYear(), a.getMonth() + 1, 0);
+  } else if (st.kind === "quarter") {
+    const q0 = Math.floor(a.getMonth() / 3) * 3;
+    from = new Date(a.getFullYear(), q0, 1);
+    to = new Date(a.getFullYear(), q0 + 3, 0);
+  } else {
+    from = st.from || addDays(t, -13);
+    to = st.to || t;
+    if (to < from) [from, to] = [to, from];
+  }
+  const days = Math.round((to - from) / DAY_MS) + 1;
+  const now = new Date();
+  const live = t >= from && t <= to;
+  const cutoff = live ? { date: t, min: now.getHours() * 60 + now.getMinutes() } : null;
+  // The period before, cut at the same point when this one is still running.
+  let pFrom;
+  let pTo;
+  if (st.kind === "month") {
+    pFrom = new Date(from.getFullYear(), from.getMonth() - 1, 1);
+    pTo = new Date(from.getFullYear(), from.getMonth(), 0);
+  } else if (st.kind === "quarter") {
+    pFrom = new Date(from.getFullYear(), from.getMonth() - 3, 1);
+    pTo = addDays(from, -1);
+  } else {
+    pFrom = addDays(from, -days);
+    pTo = addDays(from, -1);
+  }
+  let pCut = null;
+  if (cutoff) {
+    const off = Math.round((t - from) / DAY_MS);
+    const d = addDays(pFrom, off);
+    pCut = { date: d > pTo ? pTo : d, min: cutoff.min };
+  }
+  const prevName = { day: "yesterday", week: "last week", month: "last month", quarter: "last quarter", custom: "the period before" }[st.kind];
+  return { kind: st.kind, from, to, days, cutoff, live, prev: { from: pFrom, to: pTo, cutoff: pCut }, prevName };
+}

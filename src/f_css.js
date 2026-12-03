@@ -533,6 +533,17 @@ const CSS = `
 .rp-dtitle{align-items:flex-start}
 .rp-dedit{flex:none;margin-left:auto;align-self:center}
 
+/* v0.32: tab tooltips (drawn by us; Roam doesn't show native ones here), add-to-block inputs */
+.rp-viewtabs [data-tip]{position:relative}
+.rp-viewtabs [data-tip]:hover::after{content:attr(data-tip);position:absolute;top:calc(100% + 10px);left:0;width:max-content;max-width:300px;white-space:normal;text-align:left;
+  background:var(--ink);color:var(--paper);font:400 12.5px/1.4 var(--body);padding:7px 10px;border-radius:7px;box-shadow:var(--shadow);z-index:80;pointer-events:none;opacity:0;animation:rp-tip .15s ease-out .8s forwards}
+@keyframes rp-tip{to{opacity:1}}
+.rp-secadd{display:block;width:100%;box-sizing:border-box;margin:4px 0 0;padding:4px 8px;border:1px dashed transparent;border-radius:6px;background:transparent;font:inherit;font-size:13px;color:var(--ink);outline:none}
+.rp-secadd::placeholder{color:var(--ink-3);opacity:.55}
+.rp-section:hover .rp-secadd::placeholder{opacity:1}
+.rp-secadd:focus{border-color:var(--accent);background:var(--sheet)}
+.rp-secadd:focus::placeholder{opacity:.6}
+
 /* modals */
 .rp-modal-bg{position:fixed;inset:0;z-index:30;background:rgba(16,19,24,.3);display:flex;align-items:center;justify-content:center;font-family:var(--body)}
 .rp-modal{background:var(--sheet);color:var(--ink);border:1px solid var(--rule);border-radius:12px;padding:18px 20px;min-width:340px;box-shadow:var(--shadow)}

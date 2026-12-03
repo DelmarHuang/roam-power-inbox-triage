@@ -24,7 +24,7 @@ A task can be planned for a month, a week and a day at the same time. Planning m
 
 ![Days: the week's days side by side, with their time blocks](https://raw.githubusercontent.com/ymshulman/roam-block-and-conquer/main/docs/screenshots/days.png)
 
-- **Today.** One day's time blocks, with timers.
+- **Today.** One day's time blocks, with timers. Type into a block's "+ Add a task" line to add a task straight into it.
 
 Each view has a sidebar with tabs:
 

@@ -1,5 +1,5 @@
 /*
- * Block & Conquer v0.31
+ * Block & Conquer v0.32
  * A Marvin-style planning layer for Roam Research.
  *
  *  Tasks        every open {{[[TODO]]}} in the graph, wherever it was written.
@@ -1642,7 +1642,8 @@ function sectionZones(date, snap, compact) {
         .map((e) =>
           card(e.taskUid, snap, { entry: e, kind: "day", timer: !compact, compact, actions: ["tomorrow", "remove", "open"] })
         )
-        .join("");
+        .join("") +
+        (compact ? "" : `<input class="rp-add rp-secadd" data-day="${ymd(date)}" data-sec="${esc(s.label)}" placeholder="+ Add a task">`);
       const mins = s.entries.reduce((n, e) => n + (e.minutes || 0), 0);
       const title = s.start != null ? `<b class="rp-stime">${tmRange(s.start, s.end)}</b> <span class="rp-sname">${esc(s.name)}</span>` : `<span class="rp-sname">${esc(s.name)}</span>`;
       const edit = !compact && real && s.uid ? `<button class="rp-act rp-secedit" data-tbedit="${esc(s.uid)}" data-date="${ymd(date)}" title="Rename, retime or delete this block">Edit</button>` : "";
@@ -2321,7 +2322,7 @@ function headerHtml(snap) {
     days: "Plan what you'll work on each day this week. Draw from your weekly plan and other places. Slide things into your time blocks.",
     day: "Let's get things done!",
   };
-  const tab = (id, name) => `<button class="rp-pill ${v === id ? "rp-on" : ""}" data-view="${id}" title="${esc(tips[id] || "")}">${name}</button>`;
+  const tab = (id, name) => `<button class="rp-pill ${v === id ? "rp-on" : ""}" data-view="${id}" data-tip="${esc(tips[id] || "")}" aria-label="${esc(`${name}: ${tips[id] || ""}`)}">${name}</button>`;
   const running = snap.running
     ? `<div class="rp-runbar"><span class="rp-dot"></span><span class="rp-runtext">${esc(plain(getString(snap.running.taskUid) || ""))}</span>
        <b>${openMinutes(snap.running.open)}m</b><button class="rp-pill rp-tiny" data-act-global="stoprunning">Stop</button></div>`
@@ -2421,7 +2422,10 @@ function render() {
   const miller = root.querySelector(".rp-miller");
   if (miller) miller.scrollLeft = miller.scrollWidth;
   const madd = root.querySelector(".rp-madd");
-  if (madd) madd.focus();
+  const again = ui.refocus && root.querySelector(ui.refocus);
+  ui.refocus = null;
+  if (again) again.focus();
+  else if (madd) madd.focus();
   else if (!document.activeElement || document.activeElement === document.body) root.focus({ preventScroll: true });
   if (focused) {
     const f = root.querySelector(".rp-filter");
@@ -3299,6 +3303,11 @@ async function onKeydown(e) {
       await createBlock(await addedTasksParent(t), `{{[[TODO]]}} ${text}`, "last", uid);
       if (input.dataset.pool) return place({ taskUid: uid }, { kind: "pool", title: input.dataset.pool });
       const d = parseYmd(input.dataset.day);
+      if (input.dataset.sec) {
+        // Typed into a time block: it goes in that block. Keep the cursor there for the next one.
+        ui.refocus = `.rp-secadd[data-day="${input.dataset.day}"][data-sec="${window.CSS.escape(input.dataset.sec)}"]`;
+        return place({ taskUid: uid }, { kind: "section", date: d, label: input.dataset.sec });
+      }
       const plan = await ensureDayPlan(d);
       const sec = (sameDay(d, t) && sectionForNow(plan)) || plan.sections[0];
       await place({ taskUid: uid }, { kind: "section", date: d, label: sec ? sec.label : null });
@@ -3613,7 +3622,6 @@ function onload({ extensionAPI }) {
   floatTimer = setInterval(refreshFloatTimer, 30000);
   watchProjectsPage();
   scheduleTTSync(3000);
-  setTimeout(convertOldDayPlans, 2000);
   // Timers started or stopped from Roam itself (Time Tracker) show up within a couple of seconds.
   try {
     floatPull = () => setTimeout(refreshFloatTimer, 300);
@@ -3672,19 +3680,6 @@ function dayPlanWatch() {
 }
 function onRoamEdit(e) {
   if (!e.target.closest || !e.target.closest(`#${PANEL_ID}, .rp-modal-bg, #rp-floattimer`)) invalidate();
-}
-/* One-time: turn v0.30-and-earlier "**Day plan**" blocks into the heading format. Remove in v0.32. */
-async function convertOldDayPlans() {
-  try {
-    const old = q(`[:find ?u :where [?b :block/string "**Day plan**"] [?b :block/uid ?u]]`).map((r) => r[0]);
-    for (const u of old) {
-      await api().data.block.update({ block: { uid: u, string: dayPlanLabel(), heading: 2 } });
-      for (const c of childrenOf(u)) await api().data.block.update({ block: { uid: c.uid, heading: 3 } });
-    }
-    if (old.length) invalidate();
-  } catch (e) {
-    console.error("[block-and-conquer] day plan conversion", e);
-  }
 }
 function stopProjectsWatch() {
   try {
@@ -4251,6 +4246,17 @@ const CSS = `
 .rp-kebab{font-size:15px;line-height:1;padding:0 6px!important;font-weight:700}
 .rp-dtitle{align-items:flex-start}
 .rp-dedit{flex:none;margin-left:auto;align-self:center}
+
+/* v0.32: tab tooltips (drawn by us; Roam doesn't show native ones here), add-to-block inputs */
+.rp-viewtabs [data-tip]{position:relative}
+.rp-viewtabs [data-tip]:hover::after{content:attr(data-tip);position:absolute;top:calc(100% + 10px);left:0;width:max-content;max-width:300px;white-space:normal;text-align:left;
+  background:var(--ink);color:var(--paper);font:400 12.5px/1.4 var(--body);padding:7px 10px;border-radius:7px;box-shadow:var(--shadow);z-index:80;pointer-events:none;opacity:0;animation:rp-tip .15s ease-out .8s forwards}
+@keyframes rp-tip{to{opacity:1}}
+.rp-secadd{display:block;width:100%;box-sizing:border-box;margin:4px 0 0;padding:4px 8px;border:1px dashed transparent;border-radius:6px;background:transparent;font:inherit;font-size:13px;color:var(--ink);outline:none}
+.rp-secadd::placeholder{color:var(--ink-3);opacity:.55}
+.rp-section:hover .rp-secadd::placeholder{opacity:1}
+.rp-secadd:focus{border-color:var(--accent);background:var(--sheet)}
+.rp-secadd:focus::placeholder{opacity:.6}
 
 /* modals */
 .rp-modal-bg{position:fixed;inset:0;z-index:30;background:rgba(16,19,24,.3);display:flex;align-items:center;justify-content:center;font-family:var(--body)}

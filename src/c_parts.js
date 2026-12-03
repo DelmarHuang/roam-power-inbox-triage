@@ -133,7 +133,8 @@ function sectionZones(date, snap, compact) {
         .map((e) =>
           card(e.taskUid, snap, { entry: e, kind: "day", timer: !compact, compact, actions: ["tomorrow", "remove", "open"] })
         )
-        .join("");
+        .join("") +
+        (compact ? "" : `<input class="rp-add rp-secadd" data-day="${ymd(date)}" data-sec="${esc(s.label)}" placeholder="+ Add a task">`);
       const mins = s.entries.reduce((n, e) => n + (e.minutes || 0), 0);
       const title = s.start != null ? `<b class="rp-stime">${tmRange(s.start, s.end)}</b> <span class="rp-sname">${esc(s.name)}</span>` : `<span class="rp-sname">${esc(s.name)}</span>`;
       const edit = !compact && real && s.uid ? `<button class="rp-act rp-secedit" data-tbedit="${esc(s.uid)}" data-date="${ymd(date)}" title="Rename, retime or delete this block">Edit</button>` : "";

@@ -821,6 +821,11 @@ async function onKeydown(e) {
       await createBlock(await addedTasksParent(t), `{{[[TODO]]}} ${text}`, "last", uid);
       if (input.dataset.pool) return place({ taskUid: uid }, { kind: "pool", title: input.dataset.pool });
       const d = parseYmd(input.dataset.day);
+      if (input.dataset.sec) {
+        // Typed into a time block: it goes in that block. Keep the cursor there for the next one.
+        ui.refocus = `.rp-secadd[data-day="${input.dataset.day}"][data-sec="${window.CSS.escape(input.dataset.sec)}"]`;
+        return place({ taskUid: uid }, { kind: "section", date: d, label: input.dataset.sec });
+      }
       const plan = await ensureDayPlan(d);
       const sec = (sameDay(d, t) && sectionForNow(plan)) || plan.sections[0];
       await place({ taskUid: uid }, { kind: "section", date: d, label: sec ? sec.label : null });
@@ -1135,7 +1140,6 @@ function onload({ extensionAPI }) {
   floatTimer = setInterval(refreshFloatTimer, 30000);
   watchProjectsPage();
   scheduleTTSync(3000);
-  setTimeout(convertOldDayPlans, 2000);
   // Timers started or stopped from Roam itself (Time Tracker) show up within a couple of seconds.
   try {
     floatPull = () => setTimeout(refreshFloatTimer, 300);
@@ -1194,19 +1198,6 @@ function dayPlanWatch() {
 }
 function onRoamEdit(e) {
   if (!e.target.closest || !e.target.closest(`#${PANEL_ID}, .rp-modal-bg, #rp-floattimer`)) invalidate();
-}
-/* One-time: turn v0.30-and-earlier "**Day plan**" blocks into the heading format. Remove in v0.32. */
-async function convertOldDayPlans() {
-  try {
-    const old = q(`[:find ?u :where [?b :block/string "**Day plan**"] [?b :block/uid ?u]]`).map((r) => r[0]);
-    for (const u of old) {
-      await api().data.block.update({ block: { uid: u, string: dayPlanLabel(), heading: 2 } });
-      for (const c of childrenOf(u)) await api().data.block.update({ block: { uid: c.uid, heading: 3 } });
-    }
-    if (old.length) invalidate();
-  } catch (e) {
-    console.error("[block-and-conquer] day plan conversion", e);
-  }
 }
 function stopProjectsWatch() {
   try {

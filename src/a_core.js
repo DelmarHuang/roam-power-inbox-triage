@@ -1,5 +1,5 @@
 /*
- * Block & Conquer v0.31
+ * Block & Conquer v0.32
  * A Marvin-style planning layer for Roam Research.
  *
  *  Tasks        every open {{[[TODO]]}} in the graph, wherever it was written.

@@ -333,7 +333,7 @@ function headerHtml(snap) {
     days: "Plan what you'll work on each day this week. Draw from your weekly plan and other places. Slide things into your time blocks.",
     day: "Let's get things done!",
   };
-  const tab = (id, name) => `<button class="rp-pill ${v === id ? "rp-on" : ""}" data-view="${id}" title="${esc(tips[id] || "")}">${name}</button>`;
+  const tab = (id, name) => `<button class="rp-pill ${v === id ? "rp-on" : ""}" data-view="${id}" data-tip="${esc(tips[id] || "")}" aria-label="${esc(`${name}: ${tips[id] || ""}`)}">${name}</button>`;
   const running = snap.running
     ? `<div class="rp-runbar"><span class="rp-dot"></span><span class="rp-runtext">${esc(plain(getString(snap.running.taskUid) || ""))}</span>
        <b>${openMinutes(snap.running.open)}m</b><button class="rp-pill rp-tiny" data-act-global="stoprunning">Stop</button></div>`
@@ -433,7 +433,10 @@ function render() {
   const miller = root.querySelector(".rp-miller");
   if (miller) miller.scrollLeft = miller.scrollWidth;
   const madd = root.querySelector(".rp-madd");
-  if (madd) madd.focus();
+  const again = ui.refocus && root.querySelector(ui.refocus);
+  ui.refocus = null;
+  if (again) again.focus();
+  else if (madd) madd.focus();
   else if (!document.activeElement || document.activeElement === document.body) root.focus({ preventScroll: true });
   if (focused) {
     const f = root.querySelector(".rp-filter");

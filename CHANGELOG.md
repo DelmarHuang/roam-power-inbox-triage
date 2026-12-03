@@ -1,6 +1,11 @@
 # Changelog
 
-## v0.31 (Dec 2, 2026), current
+## v0.32 (Dec 2, 2026), current
+- Today: each time block has its own "+ Add a task" line. Type and press Enter to add a task straight into that block; the cursor stays there for the next one.
+- Tab tooltips are drawn by Block & Conquer itself (Roam wasn't showing the browser's own).
+- Removed the one-time Day plan conversion from v0.31; it has done its job.
+
+## v0.31 (Dec 2, 2026)
 - Day plans on the daily note are formatted as headings: "Day plan" (H2) with each time block as an H3. Existing "**Day plan**" blocks are converted once when the extension loads.
 - New tasks typed into the planner go under one "Tasks added today" block at the end of the daily note, instead of loose on the page.
 - Hover a view tab for a short explanation of what it's for.

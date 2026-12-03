@@ -1,5 +1,5 @@
 /*
- * Block & Conquer v0.30
+ * Block & Conquer v0.31
  * A Marvin-style planning layer for Roam Research.
  *
  *  Tasks        every open {{[[TODO]]}} in the graph, wherever it was written.
@@ -13,7 +13,7 @@
  *                                                  ((task)) / [[Project]]
  *                                                Week 49 · Nov 29 – Dec 5
  *                                                  ((task)) / [[Project]]
- *  Day plans    a "**Day plan**" block on the daily note; children are time blocks
+ *  Day plans    a "Day plan" heading (H2) on the daily note; children are time blocks (H3)
  *               ("9:00-11:00 Deep work"); grandchildren are ((task)) entries.
  *  Timers       child blocks of a day entry, Time Tracker format: `10:05` - `10:40` (**35'**)
  */
@@ -63,7 +63,8 @@ function setting(key, fallback) {
   return v === undefined || v === null || v === "" ? fallback : v;
 }
 const prefix = () => String(setting("prefix", "Block & Conquer")).replace(/\/+$/, "").trim() || "Block & Conquer";
-const dayPlanLabel = () => setting("dayPlanLabel", "**Day plan**");
+const dayPlanLabel = () => "Day plan";
+const ADDED_LABEL = "Tasks added today"; // parent for tasks created in the planner, at the end of the daily note
 const projectsTitle = () => `${prefix()}/Projects`;
 const templatesTitle = () => `${prefix()}/Schedule templates`;
 const yearTitle = (y) => `${prefix()}/${y}`;
@@ -225,10 +226,10 @@ async function ensurePage(title, uid) {
   record("create page", () => api().data.page.delete({ page: { uid: u } }));
   return u;
 }
-async function createBlock(parentUid, string, order = "last", uid) {
+async function createBlock(parentUid, string, order = "last", uid, extra = {}) {
   invalidate();
   const u = uid || gen();
-  await api().data.block.create({ location: { "parent-uid": parentUid, order }, block: { string, uid: u } });
+  await api().data.block.create({ location: { "parent-uid": parentUid, order }, block: { string, uid: u, ...extra } });
   record("create", () => api().data.block.delete({ block: { uid: u } }));
   return u;
 }
@@ -885,20 +886,28 @@ async function ensureDayPlan(date, opts = {}) {
   if (plans[key]) return plans[key];
   const pageUid = await ensurePage(dayTitle(date), dayUid(date));
   const planUid = gen();
-  await createBlock(pageUid, dayPlanLabel(), 0, planUid);
+  await createBlock(pageUid, dayPlanLabel(), 0, planUid, { heading: 2 });
   if (!opts.empty) {
     const labels = sectionsFor(date);
-    for (let i = 0; i < labels.length; i++) await createBlock(planUid, labels[i], i);
+    for (let i = 0; i < labels.length; i++) await createSection(planUid, labels[i], i);
   }
   plans = getDayPlans();
   return plans[key];
+}
+/* Time blocks are H3 headings under the Day plan heading. */
+const createSection = (planUid, label, order = "last", uid) => createBlock(planUid, label, order, uid, { heading: 3 });
+/* New tasks typed into the planner go under one "Tasks added today" block at the end of the daily note, not loose on the page. */
+async function addedTasksParent(date) {
+  const pageUid = await ensurePage(dayTitle(date), dayUid(date));
+  const found = childrenOf(pageUid).find((c) => c.string === ADDED_LABEL);
+  return found ? found.uid : createBlock(pageUid, ADDED_LABEL, "last", undefined, { heading: 3 });
 }
 async function ensureSection(date, label) {
   const plan = await ensureDayPlan(date);
   const sec = label ? plan.sections.find((s) => s.label === label) : plan.sections[0];
   if (sec) return sec.uid;
   const uid = gen();
-  await createBlock(plan.planUid, label || "Tasks", "last", uid);
+  await createSection(plan.planUid, label || "Tasks", "last", uid);
   return uid;
 }
 function sectionForNow(plan) {
@@ -1065,7 +1074,7 @@ async function reorderSections(date) {
 }
 async function createTimeBlock(date, start, end, name) {
   const plan = await ensureDayPlan(date, { empty: true });
-  await createBlock(plan.planUid, blockLabel(start, end, name || "Block"));
+  await createSection(plan.planUid, blockLabel(start, end, name || "Block"));
   await reorderSections(date);
 }
 async function updateTimeBlock(uid, fromDate, toDate, start, end, name) {
@@ -1104,7 +1113,7 @@ async function loadTemplate(tpl, ws, mode) {
     const plan = await ensureDayPlan(d, { empty: true });
     if (mode === "replace") for (const s of plan.sections) if (!s.entries.length) await deleteBlock(s.uid);
     const now = getDayPlans()[ymd(d)];
-    for (const l of labels) if (!now.sections.some((s) => s.label === l)) await createBlock(plan.planUid, l);
+    for (const l of labels) if (!now.sections.some((s) => s.label === l)) await createSection(plan.planUid, l);
     await reorderSections(d);
   }
 }
@@ -2304,7 +2313,15 @@ function headerTitle() {
 }
 function headerHtml(snap) {
   const v = ui.view;
-  const tab = (id, name) => `<button class="rp-pill ${v === id ? "rp-on" : ""}" data-view="${id}">${name}</button>`;
+  const tips = {
+    master: "An overview of all the TODOs in your graph, organized into a full task list",
+    months: "Plan what projects and tasks you'll work on each month",
+    weeks: "Plan what you'll tackle each week. Draw from your monthly plan, master list, and your due dates.",
+    schedule: "Create a schedule for your week first. Then you'll have structure, and you can schedule your tasks into these time blocks later.",
+    days: "Plan what you'll work on each day this week. Draw from your weekly plan and other places. Slide things into your time blocks.",
+    day: "Let's get things done!",
+  };
+  const tab = (id, name) => `<button class="rp-pill ${v === id ? "rp-on" : ""}" data-view="${id}" title="${esc(tips[id] || "")}">${name}</button>`;
   const running = snap.running
     ? `<div class="rp-runbar"><span class="rp-dot"></span><span class="rp-runtext">${esc(plain(getString(snap.running.taskUid) || ""))}</span>
        <b>${openMinutes(snap.running.open)}m</b><button class="rp-pill rp-tiny" data-act-global="stoprunning">Stop</button></div>`
@@ -2843,7 +2860,7 @@ async function addTimeBlock(date) {
   return act(async () => {
     if (r.start != null) return createTimeBlock(date, r.start, r.end, r.name);
     const plan = await ensureDayPlan(date, { empty: true });
-    await createBlock(plan.planUid, r.name);
+    await createSection(plan.planUid, r.name);
     await reorderSections(date);
   }, "add time block");
 }
@@ -3266,7 +3283,7 @@ async function onKeydown(e) {
       if (node) return createBlock(await ensurePage(node.title), `{{[[TODO]]}} ${text}`);
       const t = today();
       const uid = gen();
-      await createBlock(await ensurePage(dayTitle(t), dayUid(t)), `{{[[TODO]]}} ${text}`, "last", uid);
+      await createBlock(await addedTasksParent(t), `{{[[TODO]]}} ${text}`, "last", uid);
       if (key === "s:someday") await setSomeday(uid, true);
     });
   }
@@ -3279,7 +3296,7 @@ async function onKeydown(e) {
       // New tasks are written on today's daily note, then planned where you typed them.
       const t = today();
       const uid = gen();
-      await createBlock(await ensurePage(dayTitle(t), dayUid(t)), `{{[[TODO]]}} ${text}`, "last", uid);
+      await createBlock(await addedTasksParent(t), `{{[[TODO]]}} ${text}`, "last", uid);
       if (input.dataset.pool) return place({ taskUid: uid }, { kind: "pool", title: input.dataset.pool });
       const d = parseYmd(input.dataset.day);
       const plan = await ensureDayPlan(d);
@@ -3596,6 +3613,7 @@ function onload({ extensionAPI }) {
   floatTimer = setInterval(refreshFloatTimer, 30000);
   watchProjectsPage();
   scheduleTTSync(3000);
+  setTimeout(convertOldDayPlans, 2000);
   // Timers started or stopped from Roam itself (Time Tracker) show up within a couple of seconds.
   try {
     floatPull = () => setTimeout(refreshFloatTimer, 300);
@@ -3654,6 +3672,19 @@ function dayPlanWatch() {
 }
 function onRoamEdit(e) {
   if (!e.target.closest || !e.target.closest(`#${PANEL_ID}, .rp-modal-bg, #rp-floattimer`)) invalidate();
+}
+/* One-time: turn v0.30-and-earlier "**Day plan**" blocks into the heading format. Remove in v0.32. */
+async function convertOldDayPlans() {
+  try {
+    const old = q(`[:find ?u :where [?b :block/string "**Day plan**"] [?b :block/uid ?u]]`).map((r) => r[0]);
+    for (const u of old) {
+      await api().data.block.update({ block: { uid: u, string: dayPlanLabel(), heading: 2 } });
+      for (const c of childrenOf(u)) await api().data.block.update({ block: { uid: c.uid, heading: 3 } });
+    }
+    if (old.length) invalidate();
+  } catch (e) {
+    console.error("[block-and-conquer] day plan conversion", e);
+  }
 }
 function stopProjectsWatch() {
   try {
@@ -3990,10 +4021,10 @@ const CSS = `
 .rp-shead .rp-dnum{margin:0;font-size:26px}
 .rp-shead.rp-istoday .rp-dnum{color:var(--ink);background:linear-gradient(transparent 40%,var(--hl) 40%,var(--hl) 90%,transparent 90%);padding:0 3px}
 .rp-untimed{min-height:30px}
-.rp-untimed .rp-sgut span{font-size:9.5px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-3)}
+.rp-untimed .rp-sgut span{white-space:nowrap;font-size:9.5px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-3)}
 .rp-sgut{display:flex;align-items:center;justify-content:flex-end;padding-right:8px}
-.rp-ucell{display:flex;flex-wrap:wrap;gap:3px;padding:4px;border-left:1px solid var(--rule)}
-.rp-uchip{font-size:11.5px;padding:1px 8px;border-radius:999px;background:var(--accent-soft);color:var(--accent);cursor:pointer}
+.rp-ucell{display:flex;flex-wrap:wrap;align-items:flex-start;align-content:flex-start;gap:3px;padding:4px;border-left:1px solid var(--rule);min-width:0}
+.rp-uchip{font-size:11.5px;line-height:18px;padding:0 8px;border-radius:999px;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;box-sizing:border-box;background:var(--accent-soft);color:var(--accent);cursor:pointer}
 .rp-uchip b{font-weight:600}
 .rp-sbody{flex:1;min-height:0;border-bottom:1px solid var(--rule)}
 .rp-sgrid{position:relative}

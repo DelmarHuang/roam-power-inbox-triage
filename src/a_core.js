@@ -1,5 +1,5 @@
 /*
- * Block & Conquer v0.30
+ * Block & Conquer v0.31
  * A Marvin-style planning layer for Roam Research.
  *
  *  Tasks        every open {{[[TODO]]}} in the graph, wherever it was written.
@@ -13,7 +13,7 @@
  *                                                  ((task)) / [[Project]]
  *                                                Week 49 · Nov 29 – Dec 5
  *                                                  ((task)) / [[Project]]
- *  Day plans    a "**Day plan**" block on the daily note; children are time blocks
+ *  Day plans    a "Day plan" heading (H2) on the daily note; children are time blocks (H3)
  *               ("9:00-11:00 Deep work"); grandchildren are ((task)) entries.
  *  Timers       child blocks of a day entry, Time Tracker format: `10:05` - `10:40` (**35'**)
  */
@@ -63,7 +63,8 @@ function setting(key, fallback) {
   return v === undefined || v === null || v === "" ? fallback : v;
 }
 const prefix = () => String(setting("prefix", "Block & Conquer")).replace(/\/+$/, "").trim() || "Block & Conquer";
-const dayPlanLabel = () => setting("dayPlanLabel", "**Day plan**");
+const dayPlanLabel = () => "Day plan";
+const ADDED_LABEL = "Tasks added today"; // parent for tasks created in the planner, at the end of the daily note
 const projectsTitle = () => `${prefix()}/Projects`;
 const templatesTitle = () => `${prefix()}/Schedule templates`;
 const yearTitle = (y) => `${prefix()}/${y}`;
@@ -225,10 +226,10 @@ async function ensurePage(title, uid) {
   record("create page", () => api().data.page.delete({ page: { uid: u } }));
   return u;
 }
-async function createBlock(parentUid, string, order = "last", uid) {
+async function createBlock(parentUid, string, order = "last", uid, extra = {}) {
   invalidate();
   const u = uid || gen();
-  await api().data.block.create({ location: { "parent-uid": parentUid, order }, block: { string, uid: u } });
+  await api().data.block.create({ location: { "parent-uid": parentUid, order }, block: { string, uid: u, ...extra } });
   record("create", () => api().data.block.delete({ block: { uid: u } }));
   return u;
 }

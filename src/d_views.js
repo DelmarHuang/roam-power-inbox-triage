@@ -325,7 +325,15 @@ function headerTitle() {
 }
 function headerHtml(snap) {
   const v = ui.view;
-  const tab = (id, name) => `<button class="rp-pill ${v === id ? "rp-on" : ""}" data-view="${id}">${name}</button>`;
+  const tips = {
+    master: "An overview of all the TODOs in your graph, organized into a full task list",
+    months: "Plan what projects and tasks you'll work on each month",
+    weeks: "Plan what you'll tackle each week. Draw from your monthly plan, master list, and your due dates.",
+    schedule: "Create a schedule for your week first. Then you'll have structure, and you can schedule your tasks into these time blocks later.",
+    days: "Plan what you'll work on each day this week. Draw from your weekly plan and other places. Slide things into your time blocks.",
+    day: "Let's get things done!",
+  };
+  const tab = (id, name) => `<button class="rp-pill ${v === id ? "rp-on" : ""}" data-view="${id}" title="${esc(tips[id] || "")}">${name}</button>`;
   const running = snap.running
     ? `<div class="rp-runbar"><span class="rp-dot"></span><span class="rp-runtext">${esc(plain(getString(snap.running.taskUid) || ""))}</span>
        <b>${openMinutes(snap.running.open)}m</b><button class="rp-pill rp-tiny" data-act-global="stoprunning">Stop</button></div>`

@@ -64,7 +64,8 @@ Everything is plain Roam blocks and pages, so your plans are readable and editab
 | Categories, projects and milestones | `Block & Conquer/Projects`. Top-level blocks are categories, the blocks under them are projects (`#project`), and the blocks under those are milestones (`#milestone`). Tags are added automatically by level; edit a tag to change the type. Projects and milestones have a checkbox and can carry `due [[date]]`. |
 | Which project a task belongs to | A tag or link to the project's page (`#[[Writing]]`), or being written on or under that page. |
 | Month and week plans | One page per year, such as `Block & Conquer/2026`, with blocks like `December` and `Week 49 · Nov 29 – Dec 5` holding `((task))` references and `[[Project]]` links. |
-| Day plans and time blocks | A `**Day plan**` block on the daily note, with time blocks under it (`9:00-11:00 Deep work`) and `((task))` references under those. |
+| Day plans and time blocks | A "Day plan" heading (H2) on the daily note, with time blocks under it as H3 headings (`9:00-11:00 Deep work`) and `((task))` references under those. |
+| New tasks typed into the planner | Under a "Tasks added today" block at the end of that day's daily note. |
 | Schedule templates | `Block & Conquer/Schedule templates`: template › weekday (or Weekdays / Weekend / Default) › time blocks. |
 | Time logs | Under the task's entry in a day plan: `` `10:05` - `10:40` (**35'**) ``. |
 | Due date, Someday, project | On the task line in plain English: `due [[December 15th, 2026]]`, `#someday`, `#[[Writing]]`. |

@@ -1,6 +1,12 @@
 # Changelog
 
-## v0.30 (Dec 2, 2026), current
+## v0.31 (Dec 2, 2026), current
+- Day plans on the daily note are formatted as headings: "Day plan" (H2) with each time block as an H3. Existing "**Day plan**" blocks are converted once when the extension loads.
+- New tasks typed into the planner go under one "Tasks added today" block at the end of the daily note, instead of loose on the page.
+- Hover a view tab for a short explanation of what it's for.
+- Schedule: the "No time" row no longer squashes its chips into blobs.
+
+## v0.30 (Dec 2, 2026)
 - Time format setting: 12-hour ("9–11:30am"), 24-hour ("9:00–11:30"), or Automatic, which follows your computer's clock. Blocks are still written in 24-hour time in your graph.
 - README and guide images use full GitHub addresses, so they also show inside Roam Depot.
 

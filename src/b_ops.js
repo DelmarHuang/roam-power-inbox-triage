@@ -306,20 +306,28 @@ async function ensureDayPlan(date, opts = {}) {
   if (plans[key]) return plans[key];
   const pageUid = await ensurePage(dayTitle(date), dayUid(date));
   const planUid = gen();
-  await createBlock(pageUid, dayPlanLabel(), 0, planUid);
+  await createBlock(pageUid, dayPlanLabel(), 0, planUid, { heading: 2 });
   if (!opts.empty) {
     const labels = sectionsFor(date);
-    for (let i = 0; i < labels.length; i++) await createBlock(planUid, labels[i], i);
+    for (let i = 0; i < labels.length; i++) await createSection(planUid, labels[i], i);
   }
   plans = getDayPlans();
   return plans[key];
+}
+/* Time blocks are H3 headings under the Day plan heading. */
+const createSection = (planUid, label, order = "last", uid) => createBlock(planUid, label, order, uid, { heading: 3 });
+/* New tasks typed into the planner go under one "Tasks added today" block at the end of the daily note, not loose on the page. */
+async function addedTasksParent(date) {
+  const pageUid = await ensurePage(dayTitle(date), dayUid(date));
+  const found = childrenOf(pageUid).find((c) => c.string === ADDED_LABEL);
+  return found ? found.uid : createBlock(pageUid, ADDED_LABEL, "last", undefined, { heading: 3 });
 }
 async function ensureSection(date, label) {
   const plan = await ensureDayPlan(date);
   const sec = label ? plan.sections.find((s) => s.label === label) : plan.sections[0];
   if (sec) return sec.uid;
   const uid = gen();
-  await createBlock(plan.planUid, label || "Tasks", "last", uid);
+  await createSection(plan.planUid, label || "Tasks", "last", uid);
   return uid;
 }
 function sectionForNow(plan) {
@@ -486,7 +494,7 @@ async function reorderSections(date) {
 }
 async function createTimeBlock(date, start, end, name) {
   const plan = await ensureDayPlan(date, { empty: true });
-  await createBlock(plan.planUid, blockLabel(start, end, name || "Block"));
+  await createSection(plan.planUid, blockLabel(start, end, name || "Block"));
   await reorderSections(date);
 }
 async function updateTimeBlock(uid, fromDate, toDate, start, end, name) {
@@ -525,7 +533,7 @@ async function loadTemplate(tpl, ws, mode) {
     const plan = await ensureDayPlan(d, { empty: true });
     if (mode === "replace") for (const s of plan.sections) if (!s.entries.length) await deleteBlock(s.uid);
     const now = getDayPlans()[ymd(d)];
-    for (const l of labels) if (!now.sections.some((s) => s.label === l)) await createBlock(plan.planUid, l);
+    for (const l of labels) if (!now.sections.some((s) => s.label === l)) await createSection(plan.planUid, l);
     await reorderSections(d);
   }
 }

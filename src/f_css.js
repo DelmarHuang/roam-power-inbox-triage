@@ -302,10 +302,10 @@ const CSS = `
 .rp-shead .rp-dnum{margin:0;font-size:26px}
 .rp-shead.rp-istoday .rp-dnum{color:var(--ink);background:linear-gradient(transparent 40%,var(--hl) 40%,var(--hl) 90%,transparent 90%);padding:0 3px}
 .rp-untimed{min-height:30px}
-.rp-untimed .rp-sgut span{font-size:9.5px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-3)}
+.rp-untimed .rp-sgut span{white-space:nowrap;font-size:9.5px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-3)}
 .rp-sgut{display:flex;align-items:center;justify-content:flex-end;padding-right:8px}
-.rp-ucell{display:flex;flex-wrap:wrap;gap:3px;padding:4px;border-left:1px solid var(--rule)}
-.rp-uchip{font-size:11.5px;padding:1px 8px;border-radius:999px;background:var(--accent-soft);color:var(--accent);cursor:pointer}
+.rp-ucell{display:flex;flex-wrap:wrap;align-items:flex-start;align-content:flex-start;gap:3px;padding:4px;border-left:1px solid var(--rule);min-width:0}
+.rp-uchip{font-size:11.5px;line-height:18px;padding:0 8px;border-radius:999px;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;box-sizing:border-box;background:var(--accent-soft);color:var(--accent);cursor:pointer}
 .rp-uchip b{font-weight:600}
 .rp-sbody{flex:1;min-height:0;border-bottom:1px solid var(--rule)}
 .rp-sgrid{position:relative}

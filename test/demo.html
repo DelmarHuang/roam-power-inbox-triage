@@ -88,7 +88,7 @@ add(add(dw,"Weekend"),"Family");
 // day plans
 const now=new Date(); const hm=m=>{const d=new Date(now-m*60000);return `${pad(d.getHours())}:${pad(d.getMinutes())}`};
 const today=new Date(); today.setHours(0,0,0,0); const dd=k=>{const x=new Date(today);x.setDate(x.getDate()+k);return x;};
-function plan(date,secs){ const pg=page(dTitle(date)); const pb=add(pg,"**Day plan**",{order:0});
+function plan(date,secs){ const pg=page(dTitle(date)); const pb=add(pg,"Day plan",{order:0});
   for(const [label,items] of secs){ const s=add(pb,label); for(const it of items){ const e=add(s,`((${it[0].uid}))`); for(const ses of (it[1]||[])) add(e,ses);} } }
 const ws=new Date(today); ws.setDate(ws.getDate()-ws.getDay());
 const day=k=>{const x=new Date(ws);x.setDate(x.getDate()+k);return x;};
@@ -118,7 +118,7 @@ add(mp("2027-01"),"[[Book proposal]]"); add(mp("2027-01"),`((${t.pass.uid}))`); 
 // q dispatcher
 const all=()=>Object.values(blocks);
 const isTodo=b=>b.string.includes("[[TODO]]");
-const planBlocks=()=>all().filter(b=>b.string==="**Day plan**");
+const planBlocks=()=>all().filter(b=>b.string==="Day plan");
 function q(query,arg){
   const f=query.match(/:find ([^:]+?)\s*(?::in|:where)/)[1].trim();
   if(f==="?u") { const pg=pages[arg]; return pg?[[pg.uid]]:[]; }
@@ -146,8 +146,8 @@ window.roamAlphaAPI={data:{q,pull:(sel,[k,uid])=>blocks[uid]?{":block/string":bl
   page:{create:async({page:{title,uid}})=>{page(title,uid)},
     update:async({page:{uid,title}})=>{const pg=byUid[uid]; delete pages[pg.title]; pg.title=title; pages[title]=pg;},
     delete:async({page:{uid}})=>{const pg=byUid[uid]; pg.children.slice().forEach(c=>del(c.uid)); delete pages[pg.title]; delete byUid[uid];}},
-  block:{create:async({location,block})=>{const par=byUid[location["parent-uid"]]; add(par,block.string,{uid:block.uid,order:location.order});},
-    update:async({block:{uid,string}})=>{blocks[uid].string=string},delete:async({block:{uid}})=>del(uid),
+  block:{create:async({location,block})=>{const par=byUid[location["parent-uid"]]; const nb=add(par,block.string,{uid:block.uid,order:location.order}); if(block.heading) nb.heading=block.heading;},
+    update:async({block:{uid,string,heading}})=>{if(string!==undefined) blocks[uid].string=string; if(heading!==undefined) blocks[uid].heading=heading;},delete:async({block:{uid}})=>del(uid),
     move:async({location,block:{uid}})=>{const b=blocks[uid]; const old=b.parent; old.children=old.children.filter(c=>c!==b); renum(old); const np=byUid[location["parent-uid"]]; b.parent=np; b.page=np.title!==undefined?np:np.page;
       if(location.order==="last"||location.order==null) np.children.push(b); else np.children.splice(location.order,0,b); renum(np);}}},
   util:{generateUID:gen,dateToPageTitle:dTitle,dateToPageUid:dUid,pageTitleToDate:pTitleToDate},

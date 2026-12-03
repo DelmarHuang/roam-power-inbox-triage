@@ -551,6 +551,64 @@ const CSS = `
 .rp-secadd:focus{border-color:var(--accent);background:var(--sheet)}
 .rp-secadd:focus::placeholder{opacity:.6}
 
+.rp-ts,.rp-mback{display:none}
+/* Touch screens: no hover tooltips. */
+@media (hover: none){ .rp-tip{display:none!important} }
+/* Phones: a layout of its own. Tabs move to a bottom bar, one column at a time, ⋮ for actions. */
+@media (max-width: 760px){
+  #${PANEL_ID}{align-items:stretch;justify-content:stretch}
+  #${PANEL_ID} .rp-panel{width:100vw!important;height:100%!important;max-width:none!important;border-radius:0!important}
+  #${PANEL_ID} .rp-header{padding:8px 12px 6px;gap:6px;position:relative;z-index:60}
+  #${PANEL_ID} .rp-hrow{height:auto;flex-wrap:wrap;gap:6px}
+  #${PANEL_ID} .rp-brand{display:none}
+  #${PANEL_ID} .rp-big{font-size:26px}
+  #${PANEL_ID} .rp-runbar{max-width:100%;flex:1 1 100%;font-size:12.5px}
+  #${PANEL_ID} .rp-controls{gap:6px;min-height:0}
+  #${PANEL_ID} .rp-controls .rp-pill{height:32px;padding:0 10px;font-size:13px}
+  #${PANEL_ID} .rp-controls .rp-icon{width:32px;padding:0}
+  #${PANEL_ID} .rp-refresh{display:none}
+  #${PANEL_ID} .rp-controls [data-act-global="close"]{margin-left:auto}
+  #${PANEL_ID} .rp-tl{display:none}
+  #${PANEL_ID} .rp-ts{display:inline}
+  /* bottom tab bar */
+  #${PANEL_ID} .rp-viewtabs{position:fixed;left:0;right:0;bottom:0;z-index:50;display:flex;justify-content:space-around;border-radius:0;border:none;border-top:1px solid var(--rule);
+    background:var(--sheet);padding:6px 4px calc(6px + env(safe-area-inset-bottom));margin:0;box-shadow:0 -6px 20px rgba(28,34,48,.06)}
+  #${PANEL_ID} .rp-viewtabs .rp-pill{flex:1;height:36px;padding:0 2px;font-size:12.5px;border-radius:10px}
+  #${PANEL_ID} .rp-body{padding-bottom:calc(56px + env(safe-area-inset-bottom));min-width:0;overflow-x:hidden}
+  /* one column */
+  #${PANEL_ID} .rp-cols{flex-direction:column;width:100%;min-width:0}
+  #${PANEL_ID} .rp-left{display:none}
+  #${PANEL_ID} .rp-right{width:100%;max-width:none;box-sizing:border-box;min-width:0;padding:10px 12px}
+  #${PANEL_ID} .rp-single{padding:10px 12px 0;min-width:0}
+  #${PANEL_ID} .rp-days{flex-direction:column}
+  #${PANEL_ID} .rp-dcol{min-width:0;width:100%;box-sizing:border-box}
+  #${PANEL_ID} .rp-months{grid-template-columns:1fr;padding:10px 12px 20px}
+  #${PANEL_ID} .rp-wrow{grid-template-columns:1fr}
+  #${PANEL_ID} .rp-gut{flex-direction:row;align-items:center;justify-content:flex-start;padding:10px 0 6px;text-align:left;flex-wrap:wrap}
+  #${PANEL_ID} .rp-dow{display:none}
+  #${PANEL_ID} .rp-wrow .rp-grid,#${PANEL_ID} .rp-wrow .rp-wdue{display:none}
+  #${PANEL_ID} .rp-wrow .rp-box{background:var(--sheet)}
+  /* master list: one column at a time, with Back */
+  #${PANEL_ID} .rp-tools .rp-hint{display:none}
+  #${PANEL_ID} .rp-tools{flex-wrap:wrap;gap:8px}
+  #${PANEL_ID} .rp-mback{display:inline-flex;align-self:flex-start;margin:4px 0 8px}
+  #${PANEL_ID} .rp-miller{overflow:visible}
+  #${PANEL_ID} .rp-miller .rp-mcol{display:none;border:none;margin:0;padding:0}
+  #${PANEL_ID} .rp-miller .rp-mcol:last-child{display:flex;width:100%;max-width:none;flex:1}
+  #${PANEL_ID} .rp-mkey,#${PANEL_ID} .rp-key{display:none}
+  /* schedule: keep the week grid, scroll sideways */
+  #${PANEL_ID} .rp-sched{overflow:auto;padding-right:12px}
+  #${PANEL_ID} .rp-sched .rp-sgrid-head,#${PANEL_ID} .rp-sched .rp-sbody{min-width:860px}
+  #${PANEL_ID} .rp-sched .rp-sbody{overflow:visible;flex:none}
+  #${PANEL_ID} .rp-schbar{flex-wrap:wrap}
+  #${PANEL_ID} .rp-schbar .rp-hint{display:none}
+  /* tasks: just ⋮ */
+  #${PANEL_ID} .rp-actions{display:flex;position:static;box-shadow:none;background:none;flex:none;align-self:center;transform:none}
+  #${PANEL_ID} .rp-actions .rp-act:not(.rp-kebab){display:none}
+  #${PANEL_ID} .rp-kebab{font-size:18px;padding:4px 8px!important}
+  .rp-modal{min-width:0;max-width:94vw;box-sizing:border-box}
+}
+
 /* modals */
 .rp-modal-bg{position:fixed;inset:0;z-index:30;background:rgba(16,19,24,.3);display:flex;align-items:center;justify-content:center;font-family:var(--body)}
 .rp-modal{background:var(--sheet);color:var(--ink);border:1px solid var(--rule);border-radius:12px;padding:18px 20px;min-width:340px;box-shadow:var(--shadow)}

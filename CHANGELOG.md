@@ -1,6 +1,9 @@
 # Changelog
 
-## v0.35 (Dec 2, 2026), current
+## v0.36 (Dec 3, 2026), current
+- A phone layout: tabs in a bottom bar, a slim top bar (arrows, Today, Undo, close), one column at a time. The Master list drills in one level at a time with a Back button; Schedule keeps its week grid and scrolls sideways; tasks show just ⋮. No tooltips on touch screens.
+
+## v0.35 (Dec 2, 2026)
 - Fixed: in narrow windows the planner didn't open (or opened only over the left sidebar). It was making room for Roam's right sidebar, which in narrow layouts spans the screen even when closed. Now it only moves aside for a sidebar that's really open and leaves room. Likely the same reason it didn't open in the phone app.
 
 ## v0.34 (Dec 2, 2026)

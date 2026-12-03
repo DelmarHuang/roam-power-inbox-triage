@@ -271,7 +271,8 @@ function viewMiller(snap) {
     cols.push(`<div class="rp-mcol ${ui.mcol === c ? "rp-active" : ""}"><div class="rp-colhead">${esc(head)}</div>
       <div class="rp-scroll" data-scroll="m${c}">${body}${addFooter(c, key)}</div></div>`);
   }
-  return `<div class="rp-single">${masterTools()}<div class="rp-miller">${cols.join("")}</div></div>`;
+  const back = ui.mpath.length ? `<button class="rp-pill rp-tiny rp-mback" data-mback>‹ Back</button>` : "";
+  return `<div class="rp-single">${masterTools()}${back}<div class="rp-miller">${cols.join("")}</div></div>`;
 }
 function masterTools() {
   const mode = `<div class="rp-seg rp-seg-sm"><button class="rp-pill ${ui.masterMode !== "due" ? "rp-on" : ""}" data-mmode="columns">Columns</button><button class="rp-pill ${ui.masterMode === "due" ? "rp-on" : ""}" data-mmode="due">By due date</button></div>`;
@@ -333,7 +334,7 @@ function headerHtml(snap) {
     days: "Plan what you'll work on each day this week. Draw from your weekly plan and other places. Slide things into your time blocks.",
     day: "Let's get things done!",
   };
-  const tab = (id, name) => `<button class="rp-pill ${v === id ? "rp-on" : ""}" data-view="${id}" aria-label="${esc(`${name}: ${tips[id] || ""}`)}">${name}<span class="rp-tip" aria-hidden="true"><b>${name}</b>${esc(tips[id] || "")}</span></button>`;
+  const tab = (id, name) => `<button class="rp-pill ${v === id ? "rp-on" : ""}" data-view="${id}" aria-label="${esc(`${name}: ${tips[id] || ""}`)}"><span class="rp-tl">${name}</span><span class="rp-ts">${{ master: "List", day: "Today" }[id] || name}</span><span class="rp-tip" aria-hidden="true"><b>${name}</b>${esc(tips[id] || "")}</span></button>`;
   const running = snap.running
     ? `<div class="rp-runbar"><span class="rp-dot"></span><span class="rp-runtext">${esc(plain(getString(snap.running.taskUid) || ""))}</span>
        <b>${openMinutes(snap.running.open)}m</b><button class="rp-pill rp-tiny" data-act-global="stoprunning">Stop</button></div>`
@@ -356,9 +357,9 @@ function headerHtml(snap) {
     <div class="rp-controls">
       <div class="rp-seg rp-viewtabs">${tab("master", "Master list")}${tab("months", "Months")}${tab("weeks", "Weeks")}${tab("schedule", "Schedule")}${tab("days", "Days")}${tab("day", "Today")}</div>
       ${v !== "master" && v !== "process" ? `<button class="rp-pill rp-icon" data-nav="-1" title="Back">‹</button><button class="rp-pill rp-icon" data-nav="1" title="Forward">›</button><button class="rp-pill ${atNow ? "rp-primary" : ""}" data-nav="0" title="${atNow ? "You're on the current period" : `Go to ${nowLabel.toLowerCase()}`}">${nowLabel}</button>` : ""}
-      ${["weeks", "months", "schedule", "days"].includes(v) ? `<button class="rp-pill ${showDue() ? "rp-dueon" : ""}" data-act-global="toggledue" title="Show due dates of tasks, projects and milestones on the calendar">◆ Due dates</button>` : ""}
-      <button class="rp-pill rp-undo" data-act-global="undo" ${undoStack.length ? "" : "disabled"} title="${undoStack.length ? `Undo ${esc(undoStack[undoStack.length - 1].label)} (⌘Z)` : "Nothing to undo"}">↶ Undo</button>
-      <button class="rp-pill rp-icon" data-act-global="refresh" title="Refresh">⟳</button>
+      ${["weeks", "months", "schedule", "days"].includes(v) ? `<button class="rp-pill ${showDue() ? "rp-dueon" : ""}" data-act-global="toggledue" title="Show due dates of tasks, projects and milestones on the calendar">◆<span class="rp-tl"> Due dates</span></button>` : ""}
+      <button class="rp-pill rp-undo" data-act-global="undo" ${undoStack.length ? "" : "disabled"} title="${undoStack.length ? `Undo ${esc(undoStack[undoStack.length - 1].label)} (⌘Z)` : "Nothing to undo"}">↶<span class="rp-tl"> Undo</span></button>
+      <button class="rp-pill rp-icon rp-refresh" data-act-global="refresh" title="Refresh">⟳</button>
       <button class="rp-pill rp-icon" data-act-global="close" title="Close (Esc)">✕</button>
     </div>
   </header>`;
@@ -430,6 +431,8 @@ function render() {
     const sb = root.querySelector('[data-scroll="sched"]');
     if (sb) sb.scrollTop = Math.max(0, (8 - dayStartHour()) * 60 * PPM);
   }
+  // Phones: Days opens scrolled to today.
+  if (ui.view === "days" && window.matchMedia("(max-width: 760px)").matches && !scroll.days) root.querySelector(".rp-dcol.rp-istoday")?.scrollIntoView({ block: "start" });
   const miller = root.querySelector(".rp-miller");
   if (miller) miller.scrollLeft = miller.scrollWidth;
   const madd = root.querySelector(".rp-madd");

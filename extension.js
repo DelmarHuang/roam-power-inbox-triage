@@ -1,5 +1,5 @@
 /*
- * Block & Conquer v0.36
+ * Block & Conquer v0.37
  * A Marvin-style planning layer for Roam Research.
  *
  *  Tasks        every open {{[[TODO]]}} in the graph, wherever it was written.
@@ -17,7 +17,7 @@
  *               ("9:00-11:00 Deep work"); grandchildren are ((task)) entries.
  *  Timers       child blocks of a day entry, Time Tracker format: `10:05` - `10:40` (**35'**)
  */
-const VERSION = "0.36"; // used in error messages; bump with the header line above
+const VERSION = "0.37"; // used in error messages; bump with the header line above
 
 
 const PANEL_ID = "rp-overlay";
@@ -2165,14 +2165,20 @@ function viewSchedule(snap) {
   let heads = "";
   let untimed = "";
   let cols = "";
+  // On phones Schedule shows one day: the one picked below (today, if it's in this week).
+  const inWeek = (k) => k && parseYmd(k) >= ws && parseYmd(k) < addDays(ws, 7);
+  const selDay = inWeek(ui.schedDay) ? ui.schedDay : inWeek(ymd(t)) ? ymd(t) : ymd(ws);
+  let pick = "";
   for (let i = 0; i < 7; i++) {
     const d = addDays(ws, i);
     const plan = snap.plans[ymd(d)];
-    heads += `<div class="rp-shead ${sameDay(d, t) ? "rp-istoday" : ""}" data-goto="${ymd(d)}"><span class="rp-ddow">${WEEKDAYS[d.getDay()].slice(0, 3)}</span><span class="rp-dnum">${d.getDate()}</span></div>`;
+    const sd = ymd(d) === selDay ? "rp-sday" : "";
+    pick += `<button class="${sd ? "rp-on" : ""} ${sameDay(d, t) ? "rp-t" : ""}" data-sday="${ymd(d)}"><small>${WEEKDAYS[d.getDay()].slice(0, 3)}</small><b>${d.getDate()}</b></button>`;
+    heads += `<div class="rp-shead ${sameDay(d, t) ? "rp-istoday" : ""} ${sd}" data-goto="${ymd(d)}"><span class="rp-ddow">${WEEKDAYS[d.getDay()].slice(0, 3)}</span><span class="rp-dnum">${d.getDate()}</span></div>`;
     const secs = plan ? plan.sections : [];
     const ghosts = plan ? [] : sectionsFor(d).map((l) => parseBlock(l));
     const dueHere = showDue() ? dueByDay(snap)[ymd(d)] : null;
-    untimed += `<div class="rp-ucell">${dueHere ? dueChips(dueHere, 3) : ""}${secs.filter((s) => s.start == null).map((s) => `<span class="rp-uchip ${colorCls(s.name)}" data-tbedit="${esc(s.uid)}" data-date="${ymd(d)}">${esc(s.name)}${s.entries.length ? ` <b>${s.entries.length}</b>` : ""}</span>`).join("")}
+    untimed += `<div class="rp-ucell ${sd}">${dueHere ? dueChips(dueHere, 3) : ""}${secs.filter((s) => s.start == null).map((s) => `<span class="rp-uchip ${colorCls(s.name)}" data-tbedit="${esc(s.uid)}" data-date="${ymd(d)}">${esc(s.name)}${s.entries.length ? ` <b>${s.entries.length}</b>` : ""}</span>`).join("")}
       ${ghosts.filter((g) => g.start == null).map((g) => `<span class="rp-uchip rp-ghosttb">${esc(g.name)}</span>`).join("")}</div>`;
     const block = (s, ghost) => {
       const top = Math.max(0, (s.start - startMin) * PPM);
@@ -2184,12 +2190,12 @@ function viewSchedule(snap) {
     };
     const now = new Date();
     const nowLine = sameDay(d, t) ? `<div class="rp-nowline" style="top:${(now.getHours() * 60 + now.getMinutes() - startMin) * PPM}px"></div>` : "";
-    cols += `<div class="rp-scol ${sameDay(d, t) ? "rp-istoday" : ""}" data-scol="${ymd(d)}">${secs.filter((s) => s.start != null).map((s) => block(s, false)).join("")}${ghosts.filter((g) => g.start != null).map((g) => block(g, true)).join("")}${nowLine}</div>`;
+    cols += `<div class="rp-scol ${sameDay(d, t) ? "rp-istoday" : ""} ${sd}" data-scol="${ymd(d)}">${secs.filter((s) => s.start != null).map((s) => block(s, false)).join("")}${ghosts.filter((g) => g.start != null).map((g) => block(g, true)).join("")}${nowLine}</div>`;
   }
   let hours = "";
   for (let h = dayStartHour(); h < dayEndHour(); h++) hours += `<div class="rp-hour" style="height:${60 * PPM}px"><span>${hourLabel(h)}</span></div>`;
   const ghostNote = !def ? `<div class="rp-schnote">Days with no blocks show your default sections (${esc(setting("defaultSections", "Anytime"))}) in the other views. Make a template the default to use it instead.</div>` : "";
-  return `<div class="rp-single rp-sched">${tbar}${ghostNote}
+  return `<div class="rp-single rp-sched">${tbar}${ghostNote}<div class="rp-sdaypick">${pick}</div>
     <div class="rp-sgrid-head"><div class="rp-sgut"></div>${heads}</div>
     <div class="rp-sgrid-head rp-untimed"><div class="rp-sgut"><span>No time</span></div>${untimed}</div>
     <div class="rp-scroll rp-sbody" data-scroll="sched"><div class="rp-sgrid" style="height:${height}px"><div class="rp-sgut rp-hours">${hours}</div>${cols}</div></div>
@@ -2567,6 +2573,11 @@ function startEdit(el, uid) {
 async function onClick(e) {
   const t = e.target;
   if (t.closest(".rp-modal-bg")) return;
+  const sdayEl = t.closest("[data-sday]");
+  if (sdayEl) {
+    ui.schedDay = sdayEl.dataset.sday;
+    return render();
+  }
   if (t.closest("[data-mback]")) {
     ui.mpath = ui.mpath.slice(0, -1);
     ui.mcol = Math.max(0, Math.min(ui.mcol, ui.mpath.length));
@@ -4293,9 +4304,15 @@ const CSS = `
 .rp-secadd:focus{border-color:var(--accent);background:var(--sheet)}
 .rp-secadd:focus::placeholder{opacity:.6}
 
-.rp-ts,.rp-mback{display:none}
+.rp-ts,.rp-mback,.rp-sdaypick{display:none}
 /* Touch screens: no hover tooltips. */
-@media (hover: none){ .rp-tip{display:none!important} }
+@media (hover: none){
+  .rp-tip{display:none!important}
+  /* No hover on touch screens (phones, tablets, unfolded foldables): keep ⋮ visible, it opens everything else. */
+  #${PANEL_ID} .rp-card .rp-actions{display:flex;background:none;box-shadow:none}
+  #${PANEL_ID} .rp-card .rp-actions .rp-act:not(.rp-kebab){display:none}
+  #${PANEL_ID} .rp-kebab{font-size:18px;padding:2px 8px!important}
+}
 /* Phones: a layout of its own. Tabs move to a bottom bar, one column at a time, ⋮ for actions. */
 @media (max-width: 760px){
   #${PANEL_ID}{align-items:stretch;justify-content:stretch}
@@ -4338,10 +4355,29 @@ const CSS = `
   #${PANEL_ID} .rp-miller .rp-mcol{display:none;border:none;margin:0;padding:0}
   #${PANEL_ID} .rp-miller .rp-mcol:last-child{display:flex;width:100%;max-width:none;flex:1}
   #${PANEL_ID} .rp-mkey,#${PANEL_ID} .rp-key{display:none}
-  /* schedule: keep the week grid, scroll sideways */
-  #${PANEL_ID} .rp-sched{overflow:auto;padding-right:12px}
-  #${PANEL_ID} .rp-sched .rp-sgrid-head,#${PANEL_ID} .rp-sched .rp-sbody{min-width:860px}
-  #${PANEL_ID} .rp-sched .rp-sbody{overflow:visible;flex:none}
+  /* schedule: one day at a time, picked from a strip of the week's days */
+  #${PANEL_ID} .rp-sdaypick{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin:4px 0 8px}
+  #${PANEL_ID} .rp-sdaypick button{display:flex;flex-direction:column;align-items:center;gap:1px;border:1px solid var(--rule);background:var(--sheet);border-radius:10px;padding:5px 0;font:inherit;color:var(--ink-2)}
+  #${PANEL_ID} .rp-sdaypick small{font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:var(--ink-3)}
+  #${PANEL_ID} .rp-sdaypick b{font-family:var(--display);font-size:20px;line-height:1}
+  #${PANEL_ID} .rp-sdaypick .rp-t b{color:var(--accent)}
+  #${PANEL_ID} .rp-sdaypick .rp-on{background:var(--ink);border-color:var(--ink)}
+  #${PANEL_ID} .rp-sdaypick .rp-on small,#${PANEL_ID} .rp-sdaypick .rp-on b{color:var(--paper)}
+  #${PANEL_ID} .rp-sgrid-head,#${PANEL_ID} .rp-sgrid{grid-template-columns:48px 1fr}
+  #${PANEL_ID} .rp-shead:not(.rp-sday),#${PANEL_ID} .rp-ucell:not(.rp-sday),#${PANEL_ID} .rp-scol:not(.rp-sday){display:none}
+  #${PANEL_ID} .rp-sgrid-head:not(.rp-untimed){display:none}
+  #${PANEL_ID} .rp-schbar .rp-vsep{display:none}
+  /* triage */
+  #${PANEL_ID} .rp-pghead .rp-pgname{flex:1 1 100%;font-size:17px}
+  #${PANEL_ID} .rp-pghead > span[style]{display:none}
+  #${PANEL_ID} .rp-pgroup{padding:10px 12px}
+  #${PANEL_ID} .rp-pcard{padding:14px 14px;border-radius:12px}
+  #${PANEL_ID} .rp-ptitle{font-size:24px}
+  #${PANEL_ID} .rp-pctx .rp-cbody{max-height:28vh}
+  #${PANEL_ID} .rp-pkeys{grid-template-columns:1fr 1fr}
+  #${PANEL_ID} .rp-pkey{padding:10px;font-size:13.5px}
+  #${PANEL_ID} .rp-pkey kbd,#${PANEL_ID} .rp-pskip .rp-hint{display:none}
+  #${PANEL_ID} .rp-process .rp-tools .rp-primary{width:100%;justify-content:center}
   #${PANEL_ID} .rp-schbar{flex-wrap:wrap}
   #${PANEL_ID} .rp-schbar .rp-hint{display:none}
   /* tasks: just ⋮ */

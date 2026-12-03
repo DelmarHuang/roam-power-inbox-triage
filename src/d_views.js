@@ -169,14 +169,20 @@ function viewSchedule(snap) {
   let heads = "";
   let untimed = "";
   let cols = "";
+  // On phones Schedule shows one day: the one picked below (today, if it's in this week).
+  const inWeek = (k) => k && parseYmd(k) >= ws && parseYmd(k) < addDays(ws, 7);
+  const selDay = inWeek(ui.schedDay) ? ui.schedDay : inWeek(ymd(t)) ? ymd(t) : ymd(ws);
+  let pick = "";
   for (let i = 0; i < 7; i++) {
     const d = addDays(ws, i);
     const plan = snap.plans[ymd(d)];
-    heads += `<div class="rp-shead ${sameDay(d, t) ? "rp-istoday" : ""}" data-goto="${ymd(d)}"><span class="rp-ddow">${WEEKDAYS[d.getDay()].slice(0, 3)}</span><span class="rp-dnum">${d.getDate()}</span></div>`;
+    const sd = ymd(d) === selDay ? "rp-sday" : "";
+    pick += `<button class="${sd ? "rp-on" : ""} ${sameDay(d, t) ? "rp-t" : ""}" data-sday="${ymd(d)}"><small>${WEEKDAYS[d.getDay()].slice(0, 3)}</small><b>${d.getDate()}</b></button>`;
+    heads += `<div class="rp-shead ${sameDay(d, t) ? "rp-istoday" : ""} ${sd}" data-goto="${ymd(d)}"><span class="rp-ddow">${WEEKDAYS[d.getDay()].slice(0, 3)}</span><span class="rp-dnum">${d.getDate()}</span></div>`;
     const secs = plan ? plan.sections : [];
     const ghosts = plan ? [] : sectionsFor(d).map((l) => parseBlock(l));
     const dueHere = showDue() ? dueByDay(snap)[ymd(d)] : null;
-    untimed += `<div class="rp-ucell">${dueHere ? dueChips(dueHere, 3) : ""}${secs.filter((s) => s.start == null).map((s) => `<span class="rp-uchip ${colorCls(s.name)}" data-tbedit="${esc(s.uid)}" data-date="${ymd(d)}">${esc(s.name)}${s.entries.length ? ` <b>${s.entries.length}</b>` : ""}</span>`).join("")}
+    untimed += `<div class="rp-ucell ${sd}">${dueHere ? dueChips(dueHere, 3) : ""}${secs.filter((s) => s.start == null).map((s) => `<span class="rp-uchip ${colorCls(s.name)}" data-tbedit="${esc(s.uid)}" data-date="${ymd(d)}">${esc(s.name)}${s.entries.length ? ` <b>${s.entries.length}</b>` : ""}</span>`).join("")}
       ${ghosts.filter((g) => g.start == null).map((g) => `<span class="rp-uchip rp-ghosttb">${esc(g.name)}</span>`).join("")}</div>`;
     const block = (s, ghost) => {
       const top = Math.max(0, (s.start - startMin) * PPM);
@@ -188,12 +194,12 @@ function viewSchedule(snap) {
     };
     const now = new Date();
     const nowLine = sameDay(d, t) ? `<div class="rp-nowline" style="top:${(now.getHours() * 60 + now.getMinutes() - startMin) * PPM}px"></div>` : "";
-    cols += `<div class="rp-scol ${sameDay(d, t) ? "rp-istoday" : ""}" data-scol="${ymd(d)}">${secs.filter((s) => s.start != null).map((s) => block(s, false)).join("")}${ghosts.filter((g) => g.start != null).map((g) => block(g, true)).join("")}${nowLine}</div>`;
+    cols += `<div class="rp-scol ${sameDay(d, t) ? "rp-istoday" : ""} ${sd}" data-scol="${ymd(d)}">${secs.filter((s) => s.start != null).map((s) => block(s, false)).join("")}${ghosts.filter((g) => g.start != null).map((g) => block(g, true)).join("")}${nowLine}</div>`;
   }
   let hours = "";
   for (let h = dayStartHour(); h < dayEndHour(); h++) hours += `<div class="rp-hour" style="height:${60 * PPM}px"><span>${hourLabel(h)}</span></div>`;
   const ghostNote = !def ? `<div class="rp-schnote">Days with no blocks show your default sections (${esc(setting("defaultSections", "Anytime"))}) in the other views. Make a template the default to use it instead.</div>` : "";
-  return `<div class="rp-single rp-sched">${tbar}${ghostNote}
+  return `<div class="rp-single rp-sched">${tbar}${ghostNote}<div class="rp-sdaypick">${pick}</div>
     <div class="rp-sgrid-head"><div class="rp-sgut"></div>${heads}</div>
     <div class="rp-sgrid-head rp-untimed"><div class="rp-sgut"><span>No time</span></div>${untimed}</div>
     <div class="rp-scroll rp-sbody" data-scroll="sched"><div class="rp-sgrid" style="height:${height}px"><div class="rp-sgut rp-hours">${hours}</div>${cols}</div></div>

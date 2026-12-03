@@ -1,6 +1,11 @@
 # Changelog
 
-## v0.36 (Dec 3, 2026), current
+## v0.37 (Dec 3, 2026), current
+- Phones: Schedule shows one day at a time, picked from a strip of the week's seven days (today by default).
+- Touch screens of any size (tablets, unfolded foldables): each task's ⋮ is always visible, since there's no hover to reveal it. Tooltips stay off.
+- Phones: Triage fits. Page groups put their buttons under the page name; one-by-one shows the choices in two columns, without keyboard hints.
+
+## v0.36 (Dec 3, 2026)
 - A phone layout: tabs in a bottom bar, a slim top bar (arrows, Today, Undo, close), one column at a time. The Master list drills in one level at a time with a Back button; Schedule keeps its week grid and scrolls sideways; tasks show just ⋮. No tooltips on touch screens.
 
 ## v0.35 (Dec 2, 2026)

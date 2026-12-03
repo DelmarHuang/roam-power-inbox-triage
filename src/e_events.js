@@ -75,6 +75,11 @@ function startEdit(el, uid) {
 async function onClick(e) {
   const t = e.target;
   if (t.closest(".rp-modal-bg")) return;
+  const sdayEl = t.closest("[data-sday]");
+  if (sdayEl) {
+    ui.schedDay = sdayEl.dataset.sday;
+    return render();
+  }
   if (t.closest("[data-mback]")) {
     ui.mpath = ui.mpath.slice(0, -1);
     ui.mcol = Math.max(0, Math.min(ui.mcol, ui.mpath.length));

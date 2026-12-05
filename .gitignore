@@ -1,1 +1,7 @@
-CLAUDE.md
+node_modules/
+extension.js
+.env
+.DS_Store
+coverage/
+release-assets/
+*.local.mjs

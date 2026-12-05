@@ -1,56 +1,68 @@
-# Block & Conquer
+# Roam Power Inbox Triage
 
-**Plan your month. Shape your week. Own your day.** All inside Roam Research.
+**Inbox zero for Roam: process everything you captured — #inbox tags, an Inbox page — one block at a time with single-key actions.**
 
-Block & Conquer turns the tasks scattered across your notes into a plan. Decide what matters this month, break it into weeks, then lay each day out in time blocks. Your tasks never move. They stay right where you wrote them, with all their context.
 
-## Plan from big to small
-Drag projects into months. Drag their tasks into weeks, then into the time blocks of a day. A task can belong to a month, a week and a day at once, so nothing falls through the cracks. Anything not yet planned is easy to spot.
+▶ **[Watch the demo on YouTube](https://youtu.be/Grpj0nhj6vs)** · [All 10 Roam Power plugins in 50 seconds](https://youtu.be/i9vgICCSAX0)
 
-![Weeks: each week's plan on a calendar, with due dates marked](https://raw.githubusercontent.com/ymshulman/roam-block-and-conquer/main/docs/screenshots/weeks.png)
+[简体中文说明](README.zh-CN.md)
 
-## Time-block your week
-Give every part of your week a job. Build it out of blocks of time like "Deep work" or "Admin": draw them in, or start from a template. Deadlines for tasks, projects and milestones show up right on the calendar.
+## Why
 
-![Schedule: a week of color-coded time blocks, with deadlines](https://raw.githubusercontent.com/ymshulman/roam-block-and-conquer/main/docs/screenshots/schedule.png)
-
-## Focus on today
-Today shows just the day's blocks and tasks. One click starts a timer. Anything you didn't get to yesterday waits under **Left behind**.
-
-![Today: the day's time blocks, with a timer running](https://raw.githubusercontent.com/ymshulman/roam-block-and-conquer/main/docs/screenshots/today.png)
-
-## See where your time went
-Stats adds up your timers by category, project and milestone, and compares this week with the same point last week. See how much of your planned time blocks you actually used, track goals and limits for projects and kinds of blocks, and see by how much each kind of task tends to beat or blow its estimate.
-
-![Stats: tracked time by category and project, planned vs tracked time blocks](https://raw.githubusercontent.com/ymshulman/roam-block-and-conquer/main/docs/screenshots/stats.png)
-
-## Never lose the why
-The power of keeping tasks in Roam is that each one remembers where it came from: the meeting, the notes around it, the thinking behind it. Block & Conquer keeps that within reach. Click a task's note badge to see it in context, right from your plan.
-
-![Context: a task shown where it was written, with the notes around it](https://raw.githubusercontent.com/ymshulman/roam-block-and-conquer/main/docs/screenshots/context.png)
-
-## Everything in one place
-Every open task, organized by category, project and milestone. Plan any task with a single click.
-
-![Master list: categories, projects and tasks in columns](https://raw.githubusercontent.com/ymshulman/roam-block-and-conquer/main/docs/screenshots/master.png)
-
-## It's still just Roam
-Every plan is ordinary Roam blocks and pages, readable and editable without the extension. Timers and project categories work with the Time Tracker extension, and due dates work with Better Tasks.
-
----
+- **Capture is easy, processing is not.** Desk, Sidecar and Quick Capture make capturing free; Inbox Triage makes deciding where things go take seconds.
+- **One block at a time.** Roam's own block renderer shows the item (editable), with its page, breadcrumb and age.
+- **Single keys.** `M` move to a page, `S` schedule, `T` make a TODO, `K` keep, `X` delete, `J`/`L` skip/back, `O` sidebar, `U` undo.
+- **Safe.** Deleting a block referenced elsewhere asks first; every action can be undone with the original uid, position and children.
+- **Protects source context.** Only standalone leaf blocks can be deleted. For nested blocks or blocks with children, deletion opens the parent context and selects the target for review.
+- **Understands how people capture.** A block that only says `#inbox` counts its children as the inbox items, and disappears when it is empty.
 
 ## Install
-Block & Conquer is in early development and isn't on Roam Depot yet. To try it:
 
-1. In Roam, open **Settings → Roam Depot** and turn on **Developer mode**.
-2. Choose **Load Developer Extensions from URL** and enter
-   `https://raw.githubusercontent.com/ymshulman/roam-block-and-conquer/main/`
-3. Click the checklist button in the top bar.
+1. In Roam, open **Settings → Roam Depot** and enable **Developer mode**.
+2. Choose **Load Developer Extensions from URL** and paste:
+   `https://raw.githubusercontent.com/DelmarHuang/roam-power-inbox-triage/main/`
+3. Open **Settings → Roam Power Inbox Triage** to configure it.
 
-Learn more in the [guide](GUIDE.md). See what's new in the [changelog](CHANGELOG.md), and what's coming in the [roadmap](ROADMAP.md).
+## Using it
 
-## How it was made
-Block & Conquer was designed by [ymshulman](https://github.com/ymshulman) and built with Claude, Anthropic's AI. ymshulman decided what it should do and how it should feel, tested every version in a real graph and steered each change; Claude wrote the code.
+1. Tag anything with `#inbox` (or set an Inbox page in the settings).
+2. Click the inbox button in the top bar (the badge shows how many are waiting), or run **Inbox Triage: Open**.
+3. Press a key for each block. Press `?` for the shortcut list, `Esc` to leave.
 
-## Development
-The code is in `src/`. `./build.sh` builds `extension.js`, the file Roam loads.
+
+## Commands
+
+- Inbox Triage: Open
+- Inbox Triage: Undo last action
+- Inbox Triage: Add focused block to inbox
+- Block menu → Extensions → Inbox Triage: Add to inbox
+
+## Settings
+
+- Inbox tag (default `inbox`, customizable)
+- Graph-wide scan for TODOs not edited for the configured number of days (default: 30; capped at 50; set 0 to disable)
+- Inbox page (optional)
+- Order: oldest / newest first
+- Only blocks I created (shared graphs)
+- Schedule: add a date link, or move to that daily note
+- Move to page: add at the bottom / top
+- Top-bar button
+- Language: Auto / English / 简体中文
+
+## Privacy and data
+
+No network access. The optional AI tool `list_inbox` (via `extensionAPI.ai`) lets agents connected to your graph read the inbox items.
+
+## Known limitations
+
+- Browser extensions that capture single letters (Vimium, Surfingkeys) can swallow the shortcuts — exclude roamresearch.com there or use the buttons. Roam's desktop app is not affected.
+- Undo history lasts until Roam reloads.
+- The stale-block source checks only TODO blocks across the graph and is capped to avoid flooding the queue. Those items show their last edit time.
+
+## Quality
+
+Built with Roam's own React and Blueprint (no bundled UI framework), English and 简体中文 interface, light and dark themes. Everything it adds is removed when you disable it. Tested with unit tests and an end-to-end suite in a real Roam graph.
+
+## License
+
+MIT © 2026 Michael Zhang (dragonforce2010)

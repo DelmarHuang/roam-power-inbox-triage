@@ -56,6 +56,37 @@ function TextField({ value, placeholder, rows, onCommit, multiline }: { value: s
   );
 }
 
+function NumberField({ value, min, max, step, label, onCommit }: { value: number; min: number; max: number; step?: number; label: string; onCommit: (value: number) => void }) {
+  const [draft, setDraft] = React.useState(String(value));
+  React.useEffect(() => setDraft(String(value)), [value]);
+  const commit = () => {
+    const text = draft.trim();
+    if (!text) {
+      setDraft(String(value));
+      return;
+    }
+    const next = Number(text);
+    if (Number.isFinite(next) && next >= min && next <= max) onCommit(next);
+    else setDraft(String(value));
+  };
+  return (
+    <InputGroup
+      type="number"
+      small
+      min={min}
+      max={max}
+      step={step ?? 1}
+      value={draft}
+      aria-label={label}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={commit}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") commit();
+      }}
+    />
+  );
+}
+
 export function SettingsPanel<S extends Schema>({ store, prefix, intro, fields }: { store: SettingsStore<S>; prefix: string; intro?: React.ReactNode; fields: () => FieldSpec<S>[] }) {
   useStoreVersion(store);
   const set = (name: keyof S & string, value: unknown) => store.set(name, value as never);
@@ -80,17 +111,7 @@ export function SettingsPanel<S extends Schema>({ store, prefix, intro, fields }
             case "textarea":
               return <TextField multiline rows={field.rows} value={String(store.get(field.name))} placeholder={field.placeholder} onCommit={(value) => set(field.name, value)} />;
             case "number":
-              return (
-                <InputGroup
-                  type="number"
-                  small
-                  value={String(store.get(field.name))}
-                  onChange={(event) => {
-                    const value = Number(event.target.value);
-                    if (Number.isFinite(value) && value >= field.min && value <= field.max) set(field.name, value);
-                  }}
-                />
-              );
+              return <NumberField value={Number(store.get(field.name))} min={field.min} max={field.max} step={field.step} label={field.label} onCommit={(value) => set(field.name, value)} />;
             case "custom":
               return field.render();
           }

@@ -91,6 +91,9 @@ declare module "@blueprintjs/core" {
     round?: boolean;
     fill?: boolean;
     type?: string;
+    min?: number;
+    max?: number;
+    step?: number;
     className?: string;
     autoFocus?: boolean;
     inputRef?: Ref<HTMLInputElement>;

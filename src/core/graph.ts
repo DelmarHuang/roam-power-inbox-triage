@@ -67,7 +67,8 @@ export interface Graph {
   referencingBlocks(uid: string): string[];
   allPages(): PageInfo[];
   /** TODO blocks whose edit timestamp is positive and no later than the cutoff. */
-  blocksEditedBefore(cutoffMs: number, limit: number): BlockInfo[];
+  /** TODO blocks edited before cutoff; a null limit returns all qualifying blocks. */
+  blocksEditedBefore(cutoffMs: number, limit: number | null, exclude?: (uid: string, editTime: number) => boolean): BlockInfo[];
   currentUserUid(): string | null;
   createBlock(parentUid: string, order: Order, block: BlockPatch & { string: string; uid?: string }): Promise<string>;
   updateBlock(uid: string, patch: BlockPatch): Promise<void>;
@@ -184,13 +185,14 @@ export function roamGraph(): Graph {
         return rows.map(([uid, title]) => ({ uid, title, createTime: 0, editTime: 0 }));
       }
     },
-    blocksEditedBefore(cutoffMs, limit) {
+    blocksEditedBefore(cutoffMs, limit, exclude = () => false) {
       try {
         const rows = (api().q(`[:find ?u ?e ?s :where [?b :block/uid ?u] [?b :block/string ?s] [?b :edit/time ?e] [(> ?e 0)] [(<= ?e ${Math.floor(cutoffMs)})]]`) ?? []) as [string, number, string][];
-        return rows
-          .filter((row) => taskState(row[2]) === "todo")
-          .sort((a, b) => a[1] - b[1])
-          .slice(0, Math.max(0, Math.floor(limit)))
+        const qualifying = rows
+          .filter((row) => taskState(row[2]) === "todo" && !exclude(row[0], row[1]))
+          .sort((a, b) => a[1] - b[1]);
+        const selected = limit === null ? qualifying : qualifying.slice(0, Math.max(0, Math.floor(limit)));
+        return selected
           .map(([uid]) => graph.block(uid))
           .filter((block): block is BlockInfo => block !== null);
       } catch {

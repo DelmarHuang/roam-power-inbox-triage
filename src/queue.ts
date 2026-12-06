@@ -23,6 +23,7 @@ export interface QueueConfig {
   mineOnly: boolean;
   staleDays?: number;
   staleLimit?: number;
+  staleReviewed?: Record<string, number>;
   nowMs?: number;
 }
 
@@ -71,7 +72,8 @@ export function collectInbox(graph: Graph, config: QueueConfig): InboxItem[] {
   const staleDays = Math.floor(config.staleDays ?? 0);
   if (staleDays > 0) {
     const cutoff = (config.nowMs ?? Date.now()) - staleDays * 24 * 60 * 60 * 1000;
-    for (const block of graph.blocksEditedBefore(cutoff, config.staleLimit ?? 50)) add(block.uid, "stale");
+    const limit = config.staleLimit ?? 50;
+    for (const block of graph.blocksEditedBefore(cutoff, limit === 0 ? null : limit, (uid, editTime) => seen.has(uid) || config.staleReviewed?.[uid] === editTime)) add(block.uid, "stale");
   }
 
   // An item inside another item moves with it: keep only the outermost.

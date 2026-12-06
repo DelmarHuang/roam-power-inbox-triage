@@ -11,7 +11,7 @@
 
 - **Capture is easy, processing is not.** Desk, Sidecar and Quick Capture make capturing free; Inbox Triage makes deciding where things go take seconds.
 - **One block at a time.** Roam's own block renderer shows the item (editable), with its page, breadcrumb and age.
-- **Single keys.** `M` move to a page, `S` schedule, `T` make a TODO, `K` keep, `X` delete, `J`/`L` skip/back, `O` sidebar, `U` undo.
+- **Single keys.** `M` move to a page, `S` schedule, `T` make a TODO (hidden when the block is already a TODO), `K` keep, `X` delete, `J`/`L` skip/back, `O` sidebar, `U` undo.
 - **Safe.** Deleting a block referenced elsewhere asks first; every action can be undone with the original uid, position and children.
 - **Protects source context.** Only standalone leaf blocks can be deleted. For nested blocks or blocks with children, deletion opens the parent context and selects the target for review.
 - **Understands how people capture.** A block that only says `#inbox` counts its children as the inbox items, and disappears when it is empty.
@@ -40,13 +40,14 @@
 ## Settings
 
 - Inbox tag (default `inbox`, customizable)
-- Graph-wide scan for TODOs not edited for the configured number of days (default: 30; capped at 50; set 0 to disable)
+- Graph-wide scan for TODOs not edited for the configured number of days (default: 30; maximum 50 by default; set the maximum to 0 for all matches, or the age to 0 to disable)
 - Inbox page (optional)
 - Order: oldest / newest first
 - Only blocks I created (shared graphs)
 - Schedule: add a date link, or move to that daily note
 - Move to page: add at the bottom / top
 - Top-bar button
+- Floating main-page button
 - Language: Auto / English / 简体中文
 
 ## Privacy and data
@@ -57,7 +58,7 @@ No network access. The optional AI tool `list_inbox` (via `extensionAPI.ai`) let
 
 - Browser extensions that capture single letters (Vimium, Surfingkeys) can swallow the shortcuts — exclude roamresearch.com there or use the buttons. Roam's desktop app is not affected.
 - Undo history lasts until Roam reloads.
-- The stale-block source checks only TODO blocks across the graph and is capped to avoid flooding the queue. Those items show their last edit time.
+- The stale-block source checks only TODO blocks across the graph. The maximum defaults to 50; setting it to 0 includes every matching TODO and may make a large queue. Those items show their last edit time. Keeping a stale TODO marks that edit version reviewed; it returns if edited and later becomes old again.
 
 ## Quality
 

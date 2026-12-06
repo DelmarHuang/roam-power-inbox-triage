@@ -176,8 +176,9 @@ export class FakeGraph implements Graph {
     return [...this.nodes.values()].filter((n) => n.title === undefined).map((n) => this.block(n.uid)!);
   }
 
-  blocksEditedBefore(cutoffMs: number, limit: number): BlockInfo[] {
-    return this.allBlocks().filter((block) => block.editTime > 0 && block.editTime <= cutoffMs && /^\{\{\[\[TODO\]\]\}\}|^\{\{TODO\}\}|^#TODO\b|^\[\[TODO\]\]/.test(block.string.trim())).sort((a, b) => a.editTime - b.editTime).slice(0, limit);
+  blocksEditedBefore(cutoffMs: number, limit: number | null, exclude: (uid: string, editTime: number) => boolean = () => false): BlockInfo[] {
+    const blocks = this.allBlocks().filter((block) => block.editTime > 0 && block.editTime <= cutoffMs && /^\{\{\[\[TODO\]\]\}\}|^\{\{TODO\}\}|^#TODO\b|^\[\[TODO\]\]/.test(block.string.trim()) && !exclude(block.uid, block.editTime)).sort((a, b) => a.editTime - b.editTime);
+    return limit === null ? blocks : blocks.slice(0, limit);
   }
 
   currentUserUid(): string | null {

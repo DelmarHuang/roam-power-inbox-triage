@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.4.0 — 2026-12-06
+
+- Let a stale TODO be kept as reviewed without changing the block; the review is undoable and the task returns after a later edit ages past the threshold.
+- Allow a stale TODO cap of 0 to include all matches; 0 days still disables the stale TODO source.
+- Hide the “To-do” action for blocks that are already TODOs.
+- Close the main-window triage view when Roam navigation changes, and add an optional floating main-page launcher alongside the top-bar button.
+- Require an explicit confirmation button after selecting a date so navigating the native calendar cannot schedule a task.
+- Normalize button, icon, picker and secondary-action alignment for the Folio palette.
+
 ## 1.3.0 — 2026-12-05
 
 - Match Folio's paper, ink, muted-text, border and gold-accent palette in the settings and triage views.

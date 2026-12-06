@@ -13,11 +13,14 @@ export interface TriageConfig {
   dateMode: "reference" | "move";
   position: "bottom" | "top";
   today: () => Date;
+  staleReviewed: Record<string, number>;
+  setStaleReviewed: (value: Record<string, number>) => void;
 }
 
 type Inverse =
   | { kind: "update"; uid: string; string: string }
   | { kind: "move"; uid: string; parentUid: string; order: number }
+  | { kind: "stale-reviewed"; uid: string; previousEditTime: number | null }
   | { kind: "restore"; tree: TreeNode; parentUid: string; order: number };
 
 export interface UndoEntry {
@@ -143,6 +146,14 @@ export class Triage {
 
   async keep(item: InboxItem): Promise<void> {
     await this.run("keep", item, async (steps) => {
+      if (item.source === "stale") {
+        const config = this.config();
+        const previousEditTime = config.staleReviewed[item.uid] ?? null;
+        const block = this.requireBlock(item.uid);
+        steps.push({ kind: "stale-reviewed", uid: item.uid, previousEditTime });
+        config.setStaleReviewed({ ...config.staleReviewed, [item.uid]: block.editTime });
+        return;
+      }
       await this.leave(steps, item, this.requireBlock(item.uid).string);
     });
   }
@@ -183,6 +194,12 @@ export class Triage {
     for (const step of [...entry.steps].reverse()) {
       if (step.kind === "update") await this.graph.updateBlock(step.uid, { string: step.string });
       else if (step.kind === "move") await this.graph.moveBlock(step.uid, step.parentUid, step.order);
+      else if (step.kind === "stale-reviewed") {
+        const reviewed = { ...this.config().staleReviewed };
+        if (step.previousEditTime === null) delete reviewed[step.uid];
+        else reviewed[step.uid] = step.previousEditTime;
+        this.config().setStaleReviewed(reviewed);
+      }
       else await this.restore(step.tree, step.parentUid, step.order);
     }
     return entry.label;

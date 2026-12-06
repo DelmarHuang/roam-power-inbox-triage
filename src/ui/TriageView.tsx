@@ -3,7 +3,7 @@ import React from "react";
 import { isoDate, startOfDay } from "../core/dates";
 import { isTypingTarget } from "../core/dom";
 import { fill } from "../core/i18n";
-import { visibleText } from "../core/roam-syntax";
+import { taskState, visibleText } from "../core/roam-syntax";
 import { rankPages, type Controller } from "../controller";
 import type { Strings } from "../strings";
 
@@ -84,8 +84,13 @@ function MovePicker({ controller, t }: { controller: Controller; t: Strings }) {
 
 function SchedulePicker({ controller, t }: { controller: Controller; t: Strings }) {
   const choices = controller.dateChoices();
+  const [selectedDate, setSelectedDate] = React.useState("");
   const ref = React.useRef<HTMLDivElement>(null);
   React.useEffect(() => ref.current?.focus(), []);
+  const applySelectedDate = () => {
+    const [y, m, d] = selectedDate.split("-").map(Number);
+    if (y && m && d) void controller.act({ kind: "schedule", date: new Date(y, m - 1, d) });
+  };
   return (
     <div
       className="itr-picker"
@@ -109,17 +114,15 @@ function SchedulePicker({ controller, t }: { controller: Controller; t: Strings 
           </Button>
         ))}
       </div>
-      <label className="itr-date-input">
-        {t.pickDate}
-        <input
-          type="date"
-          min={isoDate(startOfDay(new Date()))}
-          onChange={(event) => {
-            const [y, m, d] = event.target.value.split("-").map(Number);
-            if (y && m && d) void controller.act({ kind: "schedule", date: new Date(y, m - 1, d) });
-          }}
-        />
-      </label>
+      <div className="itr-date-row">
+        <label className="itr-date-input">
+          {t.pickDate}
+          <input type="date" min={isoDate(startOfDay(new Date()))} value={selectedDate} onChange={(event) => setSelectedDate(event.target.value)} />
+        </label>
+        <Button small intent="primary" disabled={!selectedDate} onClick={applySelectedDate}>
+          {t.scheduleSelected}
+        </Button>
+      </div>
     </div>
   );
 }
@@ -170,6 +173,7 @@ export function handleKey(controller: Controller, event: KeyboardEvent, close: (
   }
   const action = ACTIONS.find((a) => a.key === key);
   if (!action) return false;
+  if (action.key === "T" && controller.current && taskState(controller.graph.block(controller.current.uid)?.string ?? "") === "todo") return false;
   action.run(controller);
   return true;
 }
@@ -193,6 +197,8 @@ export function TriageView({ controller, close }: { controller: Controller; clos
   const tag = controller.store.get("tag");
   const total = state.items.length + state.processed;
   const block = item ? controller.graph.block(item.uid) : null;
+  const showTodoAction = taskState(block?.string ?? "") !== "todo";
+  const visibleActions = ACTIONS.filter((action) => action.key !== "T" || showTodoAction);
   const crumbs = item ? controller.graph.ancestors(item.uid).map((uid) => visibleText(controller.graph.block(uid)?.string ?? "")).filter(Boolean) : [];
   const sourceLabel = item ? (item.source === "page" ? t.sourcePage : item.source === "stale" ? t.sourceStale : item.source === "container" ? fill(t.sourceContainer, { tag }) : fill(t.sourceTag, { tag })) : "";
 
@@ -219,7 +225,7 @@ export function TriageView({ controller, close }: { controller: Controller; clos
               [
                 ["M", t.shortcutMove],
                 ["S", t.shortcutSchedule],
-                ["T", t.shortcutTodo],
+                ...(showTodoAction ? [["T", t.shortcutTodo] as const] : []),
                 ["K", t.shortcutKeep],
                 ["X", t.shortcutDelete],
                 ["J / Space · L", t.shortcutSkip],
@@ -264,7 +270,7 @@ export function TriageView({ controller, close }: { controller: Controller; clos
           {state.mode === "move" && <MovePicker controller={controller} t={t} />}
           {state.mode === "schedule" && <SchedulePicker controller={controller} t={t} />}
           <footer className="itr-actions">
-            {ACTIONS.map((action) => (
+            {visibleActions.map((action) => (
               <Button key={action.key} small minimal={action.key === "J" || action.key === "L" || action.key === "O" || action.key === "U"} disabled={state.busy} intent={action.key === "X" ? "danger" : "none"} onClick={() => action.run(controller)} aria-label={t[action.label]}>
                 <kbd>{action.key}</kbd> {t[action.label]}
               </Button>

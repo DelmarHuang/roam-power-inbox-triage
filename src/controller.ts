@@ -43,6 +43,8 @@ export class Controller {
       dateMode: store.get("dateMode"),
       position: store.get("position"),
       today: () => startOfDay(this.now()),
+      staleReviewed: store.get("staleReviewed"),
+      setStaleReviewed: (value) => store.set("staleReviewed", value),
     }));
   }
 
@@ -66,6 +68,7 @@ export class Controller {
         mineOnly: this.store.get("mineOnly"),
         staleDays: this.store.get("staleDays"),
         staleLimit: this.store.get("staleLimit"),
+        staleReviewed: this.store.get("staleReviewed"),
         nowMs: this.now().getTime(),
       });
     } catch (error) {
@@ -149,7 +152,7 @@ export class Controller {
         }
         case "keep":
           await this.triage.keep(item);
-          message = t.kept;
+          message = item.source === "stale" ? t.keptStale : t.kept;
           break;
         case "delete":
           await this.triage.remove(item);

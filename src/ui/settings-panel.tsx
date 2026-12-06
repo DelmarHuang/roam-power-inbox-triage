@@ -1,5 +1,5 @@
 /**
- * A declarative settings tab rendered inside Roam's (always dark) Settings dialog.
+ * A declarative settings tab rendered inside Roam's Settings dialog.
  * Rows read and write through the typed SettingsStore, so defaults that were never
  * stored are shown correctly (native switch rows would show them as "off").
  *
@@ -120,7 +120,11 @@ export function settingsCss(prefix: string): string {
 .${prefix}-settings :is(.bp3-input,textarea) { background: var(--itr-set-paper) !important; color: var(--itr-set-ink) !important; border: 1px solid var(--itr-set-rule) !important; box-shadow: none !important; }
 .${prefix}-settings :is(.bp3-input,textarea)::placeholder { color: var(--itr-set-muted); opacity: .8; }
 .${prefix}-settings .bp3-html-select select { background: var(--itr-set-paper); color: var(--itr-set-ink); border-color: var(--itr-set-rule); }
-.${prefix}-settings .bp3-button:not(.bp3-intent-primary):not(.bp3-intent-danger) { background: var(--itr-set-shell); color: var(--itr-set-ink); border: 1px solid var(--itr-set-rule); box-shadow: none; }
+.${prefix}-settings .bp3-html-select select:focus, .${prefix}-settings :is(.bp3-input,textarea):focus { border-color: var(--itr-set-accent) !important; box-shadow: 0 0 0 1px var(--itr-set-accent) !important; }
+.${prefix}-settings .bp3-html-select .bp3-icon { color: var(--itr-set-muted); }
+.${prefix}-settings .bp3-button:not(.bp3-intent-primary):not(.bp3-intent-danger) { background: var(--itr-set-shell); color: var(--itr-set-ink); border: 1px solid var(--itr-set-rule); border-radius: 7px; box-shadow: none; }
+.${prefix}-settings .bp3-button:not(.bp3-intent-primary):not(.bp3-intent-danger):hover { background: var(--itr-set-paper); }
+.${prefix}-settings .bp3-control-indicator { border: 1px solid var(--itr-set-rule); }
 .${prefix}-settings :is(input,select,textarea,button) { accent-color: var(--itr-set-accent); }
 `;
 }

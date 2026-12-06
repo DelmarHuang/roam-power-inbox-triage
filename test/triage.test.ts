@@ -19,7 +19,7 @@ const item = (text: string) => {
 
 beforeEach(() => {
   g = new FakeGraph();
-  config = { tag: "inbox", dateMode: "reference", position: "bottom", today: () => today };
+  config = { tag: "inbox", dateMode: "reference", position: "bottom", today: () => today, staleReviewed: {}, setStaleReviewed: (value) => (config = { ...config, staleReviewed: value }) };
   triage = new Triage(g, () => config);
 });
 

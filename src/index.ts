@@ -18,7 +18,7 @@ import { mountUi } from "./ui/mount";
 import { settingsCss } from "./ui/settings-panel";
 import css from "./ui/styles.css";
 
-export const VERSION = "1.0.0";
+export const VERSION = "1.4.0";
 const INSTANCE = "__roamInboxTriage";
 const API_NAME = "roamInboxTriage";
 
@@ -65,7 +65,7 @@ function onload({ extensionAPI }: OnloadArgs) {
     "settings listener",
     store.subscribe((key) => {
       if (key === SCHEMA.tag.key) watch();
-      if ([SCHEMA.tag.key, SCHEMA.page.key, SCHEMA.order.key, SCHEMA.mineOnly.key, SCHEMA.staleDays.key, SCHEMA.staleLimit.key].includes(key)) controller.refresh();
+      if ([SCHEMA.tag.key, SCHEMA.page.key, SCHEMA.order.key, SCHEMA.mineOnly.key, SCHEMA.staleDays.key, SCHEMA.staleLimit.key, SCHEMA.staleReviewed.key].includes(key)) controller.refresh();
     }),
   );
 

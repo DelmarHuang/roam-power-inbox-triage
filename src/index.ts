@@ -18,7 +18,7 @@ import { mountUi } from "./ui/mount";
 import { settingsCss } from "./ui/settings-panel";
 import css from "./ui/styles.css";
 
-export const VERSION = "1.4.0";
+export const VERSION = "1.4.1";
 const INSTANCE = "__roamInboxTriage";
 const API_NAME = "roamInboxTriage";
 

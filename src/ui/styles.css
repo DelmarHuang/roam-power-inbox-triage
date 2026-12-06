@@ -48,15 +48,10 @@
 .itr-empty { padding: 32px 0; text-align: center; }
 .itr-topbar .bp3-button { font-variant-numeric: tabular-nums; display: inline-flex; align-items: center; justify-content: center; vertical-align: middle; }
 .itr-topbar .bp3-icon { display: inline-flex; align-items: center; justify-content: center; }
-.itr-topbar .itr-badge, .itr-page-launcher .itr-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; box-sizing: border-box; padding: 0 5px; border-radius: 9px; background: var(--mag-gold-ink, #806d2e); color: var(--mag-paper, #fff); font-size: 11px; line-height: 1; font-weight: 700; margin-left: 5px; }
-.itr-page-launcher { position: fixed; right: 24px; bottom: 24px; z-index: 999; }
-.itr-page-launcher .bp3-button { display: inline-flex; align-items: center; justify-content: center; min-height: 42px; gap: 4px; padding: 0 14px; border: 1px solid var(--mag-border, rgba(80, 68, 34, .25)); border-radius: 999px; background: var(--mag-paper, #f8f6ea); color: var(--mag-ink, #29251f); box-shadow: 0 4px 16px rgba(34, 29, 17, .18); font-family: var(--mag-body, inherit); font-weight: 600; }
-.itr-page-launcher .bp3-button:hover { background: var(--mag-yellow-soft, #efe8c7); }
-.itr-page-launcher .bp3-button .bp3-icon { display: inline-flex; align-items: center; justify-content: center; margin-right: 5px; }
-body[data-itr-open="true"] .itr-page-launcher { display: none; }
+.itr-topbar .itr-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; box-sizing: border-box; padding: 0 5px; border-radius: 9px; background: var(--mag-gold-ink, #806d2e); color: var(--mag-paper, #fff); font-size: 11px; line-height: 1; font-weight: 700; margin-left: 5px; }
 .itr-dialog { width: min(860px, calc(100vw - 40px)); padding-bottom: 0; }
 .itr-settings .bp3-input-group, .itr-settings .bp3-input { box-sizing: border-box; }
 .itr-settings .bp3-input-group input, .itr-settings input.bp3-input { min-height: 30px; line-height: 20px; }
 .itr-settings .bp3-input-group .bp3-icon { top: 50%; transform: translateY(-50%); }
 .itr-picker .bp3-input-group .bp3-icon { top: 50%; transform: translateY(-50%); }
-@media (max-width: 600px) { .itr-view { padding: 18px 14px 32px; } .itr-title { font-size: 21px; } .itr-page-launcher { right: 14px; bottom: 14px; } .itr-page-launcher .bp3-button { min-height: 40px; padding: 0 12px; } }
+@media (max-width: 600px) { .itr-view { padding: 18px 14px 32px; } .itr-title { font-size: 21px; } }

@@ -47,7 +47,6 @@
 - Schedule: add a date link, or move to that daily note
 - Move to page: add at the bottom / top
 - Top-bar button
-- Floating main-page button
 - Language: Auto / English / 简体中文
 
 ## Privacy and data

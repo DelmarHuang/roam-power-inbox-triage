@@ -1,6 +1,6 @@
 {
   "name": "roam-power-inbox-triage",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "private": true,
   "description": "Process #inbox, an Inbox page and captured notes one block at a time with single-key actions.",
   "license": "MIT",

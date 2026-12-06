@@ -20,7 +20,6 @@ export const SCHEMA = {
   dateMode: def.choice("itr-date-mode", "reference", DATE_MODES),
   position: def.choice("itr-position", "bottom", POSITIONS),
   topbar: def.bool("itr-topbar", true),
-  pageButton: def.bool("itr-page-button", true),
   language: def.choice("itr-language", "auto", LANGUAGE_SETTINGS),
   recentTargets: def.json<string[]>("itr-recent-targets", [], isStringArray),
   stats: def.json<{ week: string; count: number }>("itr-stats", { week: "", count: 0 }, isStats),

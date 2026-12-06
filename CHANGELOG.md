@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.1 — 2026-12-06
+
+- Remove the floating main-page inbox launcher; keep the existing top-bar button.
+- Close the main-window triage view when Roam page navigation is clicked or the active page route changes, including navigation that does not emit `hashchange`.
+
 ## 1.4.0 — 2026-12-06
 
 - Let a stale TODO be kept as reviewed without changing the block; the review is undoable and the task returns after a later edit ages past the threshold.
